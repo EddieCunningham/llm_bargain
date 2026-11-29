@@ -1,0 +1,14 @@
+# Ignore everything at the top level, then let the public pieces back in.
+/*
+!/.gitignore
+!/README.md
+!/pyproject.toml
+!/uv.lock
+!/llm_bargain/
+!/tests/
+
+# Never track these, even inside the whitelisted folders.
+__pycache__/
+.pytest_cache/
+.DS_Store
+.ipynb_checkpoints/

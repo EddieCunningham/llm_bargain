@@ -1,0 +1,51 @@
+[project]
+name = "llm-bargain"
+version = "0.1.0"
+description = "Train LLM buyers and sellers to negotiate prices."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "accelerate>=1.16.0",
+    "causal-conv1d>=1.7.0; sys_platform == 'linux'",
+    "flash-linear-attention>=0.6.0",
+    "huggingface-hub>=0.34",
+    "matplotlib>=3.9",
+    "numpy>=2.0",
+    "optree>=0.20.0",
+    "pandas>=2.2",
+    "pyarrow>=18",
+    "torch>=2.8",
+    "torchvision>=0.29.0",
+    "transformers>=5.16.1",
+    "vllm==0.34.0 ; sys_platform == 'linux'",
+    "wadler-lindig>=0.1.8",
+]
+
+[dependency-groups]
+dev = [
+    "pdbpp>=0.12.1",
+    "pytest>=8.3",
+]
+# Jupyter support for running notebooks against this environment. Install with `uv sync --group notebooks`.
+notebooks = [
+    "ipykernel>=6.29",
+    "jupyter-server>=2.16",
+]
+
+[tool.uv]
+package = false
+
+# causal-conv1d ships only an sdist for current torch releases. It compiles CUDA kernels
+# against the installed torch, so its build sees the runtime torch and needs nvcc on PATH.
+# The static metadata lets uv lock it on machines without CUDA.
+[tool.uv.extra-build-dependencies]
+causal-conv1d = [{ requirement = "torch", match-runtime = true }, "packaging", "ninja"]
+
+[[tool.uv.dependency-metadata]]
+name = "causal-conv1d"
+version = "1.7.0"
+requires-dist = ["torch", "packaging", "ninja"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
