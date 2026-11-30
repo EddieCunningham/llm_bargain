@@ -12,6 +12,7 @@ from pathlib import Path
 from transformers.utils import get_json_schema
 from transformers import Qwen3_5Tokenizer, Qwen3_5ForCausalLM
 import optree
+from llm_bargain.model import AbstractChatModel
 
 ######################################################################
 
@@ -22,24 +23,18 @@ class Agent:
     agent_name: str,
     reservation_price: float,
     is_seller: bool,
-    tokenizer: Qwen3_5Tokenizer,
-    model,
+    model: AbstractChatModel,
     system_prompt: str,
     max_tool_calls: int = 3,
     max_generation_per_turn: int = 2,
-    max_new_tokens: int = 4096,
-    enable_thinking: bool = False,
   ):
     self.agent_name = agent_name
     self.reservation_price = reservation_price
     self.is_seller = is_seller
 
-    self.tokenizer = tokenizer
     self.model = model
     self.max_tool_calls = max_tool_calls
     self.max_generation_per_turn = max_generation_per_turn
-    self.max_new_tokens = max_new_tokens
-    self.enable_thinking = enable_thinking
 
     # The agent's own view of the negotiation, in chat-template messages.
     self.messages: list[dict] = [{"role": "system", "content": system_prompt}]
@@ -99,8 +94,7 @@ class Agent:
 
     self.messages.append({"role": "user", "content": observation})
 
-    model: Qwen3_5ForCausalLM = self.model
-    tokenizer: Qwen3_5Tokenizer = self.tokenizer
+    model: AbstractChatModel = self.model
 
     # If the agent uses a tool incorrectly, we'll iterate
     tool_usage_error = True # Default to true to enter while loop
@@ -110,36 +104,16 @@ class Agent:
       num_generations += 1
 
       # Apply the chat template to get the string the model consumes
-      context: str = tokenizer.apply_chat_template(
-        self.messages,
-        tools=tools,
-        add_generation_prompt=True,
-        tokenize=False,
-        enable_thinking=self.enable_thinking
-      )
+      context = model.apply_chat_template(self.messages, tools)
 
-      # Tokenize the context
-      tokens = tokenizer(
-        context,
-        add_special_tokens=False,
-        return_tensors="pt"
-      ).to(self.model.device)
-      prompt_length = tokens["input_ids"].shape[1]
-
-      # Have the model complete the next part of the turn
-      completed_tokens = model.generate(**tokens, max_new_tokens=self.max_new_tokens)
-
-      # Unbatch and slice the prompt off
-      response_tokens = completed_tokens[0,prompt_length:]
-
-      # Extract the part that the model generated
-      response = tokenizer.decode(response_tokens, skip_special_tokens=False)
+      # Generate a response
+      response = model.generate_from_context(context)
 
       # Extract the tool calls.  parse_response looks through prefix=context for the start
       # of this current turn, then prepends response with it, and then parses both using
       # the template to construct the new messages.  tools contains the information about
       # the types that the tool expects, so it lets parse_response cast them correctly.
-      reply_message = tokenizer.parse_response(response, prefix=context, tools=tools)
+      reply_message = model.parse_response(context, response, tools)
 
       # Execute each of the tool calls.
       name_to_tool = {tool.__name__: tool for tool in tools}

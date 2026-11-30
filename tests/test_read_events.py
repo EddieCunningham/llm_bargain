@@ -12,8 +12,8 @@ ITEM = ListedItem("Used Laptop", "desc", "feat", "https://example.invalid/x.jpg"
 
 
 def make_simulator():
-  seller = Agent("seller", 900.0, True, tokenizer=None, model=None, system_prompt="")
-  buyer = Agent("buyer", 1200.0, False, tokenizer=None, model=None, system_prompt="")
+  seller = Agent("seller", 900.0, True, model=None, system_prompt="")
+  buyer = Agent("buyer", 1200.0, False, model=None, system_prompt="")
   return NegotiationSimulator(buyer, seller, ITEM), buyer, seller
 
 

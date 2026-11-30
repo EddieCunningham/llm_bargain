@@ -1,38 +1,20 @@
 """Tests for the tool-call loop in Agent.take_turn in llm_bargain/agent.py.
 
-A stub model stands in for Qwen3.5 and returns scripted completions written in Qwen's tool-call
-format. The tokenizer is the real Qwen3.5 tokenizer from the local Hugging Face cache with the
-response template that agent.py installs in its __main__ block, copied here because that block
-does not run on import. The tools are the simulator's own, so rule violations raise the real
+A scripted chat model stands in for Qwen3.5 and returns completions written in Qwen's tool-call
+format. It keeps the real apply_chat_template and parse_response of Qwen3p5ChatModel, with the
+real Qwen3.5 tokenizer from the local Hugging Face cache and the response template from
+llm_bargain/model.py. The tools are the simulator's own, so rule violations raise the real
 ToolUsageError.
 """
 
 import pytest
-import torch
 
 from llm_bargain.item import ListedItem
 from llm_bargain.agent import Agent
 from llm_bargain.engine import NegotiationSimulator, ToolType
+from llm_bargain.model import Qwen3p5ChatModel
 
 ITEM = ListedItem("Used Laptop", "desc", "feat", "https://example.invalid/x.jpg", 800.0, 1500.0, 1400.0)
-
-EOS_TOKENS = ["<|im_end|>", "<|endoftext|>"]
-QWEN_RESPONSE_TEMPLATE = {
-  "defaults": {"role": "assistant"},
-  "start_anchor": "<|im_start|>assistant\n",
-  "fields": {
-    "reasoning_content": {"open": "<think>", "close": "</think>"},
-    "content": {"close": EOS_TOKENS, "repeats": True, "join": "\n"},
-    "tool_calls": {
-      "open_pattern": r"<tool_call>\s*<function=(?P<name>[^>\s]+)>",
-      "close_pattern": r"</function>\s*</tool_call>",
-      "content": "xml-inline",
-      "content_args": {"tag_pattern": r"<parameter=(?P<key>[^>\s]+)>\n?(?P<value>.*?)\n?</parameter>"},
-      "transform": {"type": "function", "function": {"name": "{name}", "arguments": "{content}"}},
-      "repeats": True,
-    },
-  },
-}
 
 
 @pytest.fixture(scope="module")
@@ -42,26 +24,23 @@ def tokenizer():
     tok = transformers.AutoTokenizer.from_pretrained("Qwen/Qwen3.5-0.8B", local_files_only=True)
   except OSError:
     pytest.skip("Qwen3.5-0.8B tokenizer is not in the local Hugging Face cache")
-  tok.response_template = QWEN_RESPONSE_TEMPLATE
+  tok.response_template = Qwen3p5ChatModel.QWEN_RESPONSE_TEMPLATE
   return tok
 
 
-class ScriptedModel:
-  """Appends the next scripted completion to the prompt, the way generate returns prompt plus continuation."""
-
-  device = torch.device("cpu")
+class ScriptedChatModel(Qwen3p5ChatModel):
+  """Returns the next scripted completion, closed with <|im_end|> the way a real generation ends."""
 
   def __init__(self, tokenizer, completions):
     self.tokenizer = tokenizer
+    self.enable_thinking = False
     self.completions = list(completions)
     self.prompts = []
 
-  def generate(self, input_ids, attention_mask=None, max_new_tokens=None, **kwargs):
-    self.prompts.append(self.tokenizer.decode(input_ids[0]))
+  def generate_from_context(self, context):
+    self.prompts.append(context)
     assert self.completions, "take_turn asked for more completions than the test scripted"
-    text = self.completions.pop(0) + "<|im_end|>"
-    continuation = self.tokenizer(text, add_special_tokens=False, return_tensors="pt")["input_ids"]
-    return torch.cat([input_ids, continuation], dim=-1)
+    return self.completions.pop(0) + "<|im_end|>"
 
 
 def call(name, **parameters):
@@ -71,9 +50,9 @@ def call(name, **parameters):
 
 def setup(tokenizer, completions, **kwargs):
   """A seller with a scripted model, inside a fresh simulator with no offers yet."""
-  model = ScriptedModel(tokenizer, completions)
-  seller = Agent("seller", 900.0, True, tokenizer, model, "You are a seller.", **kwargs)
-  buyer = Agent("buyer", 1200.0, False, tokenizer, None, "You are a buyer.")
+  model = ScriptedChatModel(tokenizer, completions)
+  seller = Agent("seller", 900.0, True, model, "You are a seller.", **kwargs)
+  buyer = Agent("buyer", 1200.0, False, None, "You are a buyer.")
   simulator = NegotiationSimulator(buyer, seller, ITEM)
   return seller, model, simulator
 

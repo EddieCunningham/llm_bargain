@@ -7,7 +7,7 @@ from llm_bargain.agent import Agent
 
 
 def make_agent(messages):
-  agent = Agent("seller", 900.0, True, tokenizer=None, model=None, system_prompt="You are a seller.")
+  agent = Agent("seller", 900.0, True, model=None, system_prompt="You are a seller.")
   agent.messages += messages
   return agent
 

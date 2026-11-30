@@ -7,7 +7,8 @@ LLM Bargain simulates price negotiations between a buyer and a seller that are b
 | Path | Contents |
 | --- | --- |
 | `llm_bargain/engine.py` | The negotiation simulator, its event log, and the evaluation metrics |
-| `llm_bargain/agent.py` | An agent that plays turns with a Hugging Face chat model and Qwen3.5 tool calls |
+| `llm_bargain/agent.py` | An agent that plays turns through a chat model and executes its tool calls |
+| `llm_bargain/model.py` | Qwen3.5 chat models that generate with Hugging Face transformers or with a vLLM server |
 | `llm_bargain/item.py` | Listed items and the loader for the Amazon price history data |
 | `llm_bargain/prompts/` | The buyer and seller system prompts |
 | `llm_bargain/run_negotiation.py` | Plays one negotiation between two Qwen3.5 agents |
@@ -34,11 +35,21 @@ uv sync --group notebooks
 
 ## Running a negotiation
 
-`run_negotiation.py` loads Qwen3.5-4B on a CUDA device, plays one negotiation, computes the metrics, and stops at a pdb prompt. At that prompt `print(seller_messages)`, `print(buyer_messages)`, and `print(sim_events)` show each agent's view and the full event log.
+`run_negotiation.py` plays one negotiation between two Qwen3.5-4B agents, computes the metrics, and stops at a pdb prompt. At that prompt `print(seller_messages)`, `print(buyer_messages)`, and `print(sim_events)` show each agent's view and the full event log.
+
+The agents generate through a vLLM server. Start one on a GPU machine with an API key of your choice.
 
 ```bash
-uv run python -m llm_bargain.run_negotiation
+uv run vllm serve Qwen/Qwen3.5-4B --port 8000 --api-key YOUR_KEY --max-model-len 32768 --max-num-seqs 16
 ```
+
+`VLLM_BASE_URL` gives the server's address and defaults to `http://localhost:8000/v1`. `VLLM_API_KEY` gives the key.
+
+```bash
+VLLM_BASE_URL=http://SERVER_HOST:8000/v1 VLLM_API_KEY=YOUR_KEY uv run python -m llm_bargain.run_negotiation
+```
+
+`Qwen3p5ChatModel` in `model.py` generates with transformers on a local CUDA device instead and needs no server.
 
 ## Tests
 
