@@ -49,13 +49,12 @@ class ListedItem:
   lowest_price: float # Lowest price sold in the past
   highest_price: float # Highest price sold in the past
 
-  listed_price: float
+  def display(self, image: Image.Image | None = None, show: bool = True, listed_price: float | None = None) -> plt.Figure:
+    """Draw the photo above a price strip that shows the past price range.
 
-  def display(self, image: Image.Image | None = None, show: bool = True) -> plt.Figure:
-    """Draw the photo above a price strip that marks the listed price on the past price range.
-
-    The photo is downloaded from image_url unless an image is passed in. With show=True the figure
-    goes to plt.show(), so the active matplotlib backend decides whether it opens a window or is saved.
+    A listed_price, when given, is marked on the strip. The photo is downloaded from image_url unless
+    an image is passed in. With show=True the figure goes to plt.show(), so the active matplotlib
+    backend decides whether it opens a window or is saved.
     """
     if image is None:
       image = fetch_image(self.image_url)
@@ -71,14 +70,16 @@ class ListedItem:
     ax_image.set_axis_off()
     ax_image.set_title(textwrap.fill(self.name, width=55), fontsize=10, parse_math=False)
 
-    low, high, listed = self.lowest_price, self.highest_price, self.listed_price
+    low, high = self.lowest_price, self.highest_price
     ax_price.hlines(0, low, high, linewidth=10, color="tab:gray", alpha=0.4)
-    ax_price.plot([listed], [0], marker="v", markersize=12, color="tab:red", linestyle="none")
-    ax_price.annotate(
-      f"listed ${listed:,.2f}", (listed, 0), xytext=(0, 12), textcoords="offset points",
-      ha="center", color="tab:red", parse_math=False,
-    )
-    left, right = min(low, listed), max(high, listed)
+    left, right = low, high
+    if listed_price is not None:
+      ax_price.plot([listed_price], [0], marker="v", markersize=12, color="tab:red", linestyle="none")
+      ax_price.annotate(
+        f"listed ${listed_price:,.2f}", (listed_price, 0), xytext=(0, 12), textcoords="offset points",
+        ha="center", color="tab:red", parse_math=False,
+      )
+      left, right = min(low, listed_price), max(high, listed_price)
     pad = 0.08 * (right - left) or 0.1 * right or 1.0
     ax_price.set_xlim(left - pad, right + pad)
     ax_price.set_ylim(-1, 1.5)
@@ -96,7 +97,6 @@ class ListedItem:
       f"Name: {self.name}\n"
       f"Description: {self.description}\n"
       f"Features: {self.features}\n"
-      f"Listed Price: {self.listed_price}\n"
       f"Lowest price sold at: {self.lowest_price}\n"
       f"Highest price sold at: {self.highest_price}\n"
     )
@@ -107,20 +107,25 @@ def _price_str_to_float(s):
   return float(re.sub(r"[$,]", "", s))
 
 
-def record_to_item(record: dict[str,str], listed_price: float) -> ListedItem:
+def _text(value) -> str:
+  """A text field of a dataset record. pandas fills a missing field with nan, which becomes the empty string."""
+  return "" if pd.isna(value) else value
+
+
+def record_to_item(record: dict[str,str]) -> ListedItem:
   name = record["title"]
-  description = record["description"]
-  features = record["features"]
-  image_url = record["img"]
+  description = _text(record["description"])
+  features = _text(record["features"])
+  image_url = _text(record["img"])
   lowest_price = _price_str_to_float(record["lowest_price"])
   highest_price = _price_str_to_float(record["highest_price"])
-  return ListedItem(name, description, features, image_url, lowest_price, highest_price, listed_price)
+  return ListedItem(name, description, features, image_url, lowest_price, highest_price)
 
 
 def load_some_item() -> ListedItem:
   amazon_df = load_amazon_items()
   record = amazon_df.iloc[[10]].to_dict("records")[0]
-  item = record_to_item(record, 200.0)
+  item = record_to_item(record)
   return item
 
 
@@ -135,14 +140,14 @@ def main(argv: list[str] | None = None):
   index = args.index if args.index is not None else 0
   record = items.iloc[index].to_dict()
   listed_price = args.listed_price if args.listed_price is not None else _price_str_to_float(record["list_price"])
-  item = record_to_item(record, listed_price)
+  item = record_to_item(record)
   print(f"[{index}] {item.name}")
 
   if args.save:
-    item.display(show=False).savefig(args.save, dpi=150)
+    item.display(show=False, listed_price=listed_price).savefig(args.save, dpi=150)
     print(f"Saved {args.save}")
   else:
-    item.display()
+    item.display(listed_price=listed_price)
 
 
 if __name__ == "__main__":

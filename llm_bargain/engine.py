@@ -11,6 +11,7 @@ from pathlib import Path
 from llm_bargain.agent import Agent
 from llm_bargain.item import ListedItem as Item
 from functools import wraps
+from concurrent.futures import ThreadPoolExecutor
 
 ######################################################################
 
@@ -144,6 +145,8 @@ class NegotiationSimulator:
 
     self.offer_log: list[Offer] = []
 
+    self.answered_offer: Offer | None = None
+
     # Count the number of events
     self.event_counter = itertools.count()
 
@@ -234,6 +237,14 @@ class NegotiationSimulator:
       )
 
     offer = self.offer_log[-1]
+
+    if offer is self.answered_offer:
+      raise ToolUsageError(
+        "You already responded to the other party's latest offer.  There is no new offer to respond to",
+        tool_type=ToolType.RESPOND_TO_OFFER,
+        data={"agent": agent, "response": response}
+      )
+    self.answered_offer = offer
 
     # Put the event on the queue
     event = Event(agent, self.clock, ToolType.RESPOND_TO_OFFER, {"agent": agent, "response": response, "price": offer.price})
@@ -465,6 +476,15 @@ class NegotiationSimulator:
       num_rounds=self.clock
     )
     return summary
+
+# Do multiple simulations at once
+def run_simulations(simulators: list[NegotiationSimulator]) -> list[SimulationSummary]:
+  agents = [agent for simulator in simulators for agent in (simulator.buyer, simulator.seller)]
+  if len(set(map(id, agents))) != len(agents):
+    raise ValueError("Each negotiation needs its own buyer and seller agents.")
+
+  with ThreadPoolExecutor(max_workers=max(1, len(simulators))) as executor:
+    return list(executor.map(NegotiationSimulator.run, simulators))
 
 ######################################################################
 

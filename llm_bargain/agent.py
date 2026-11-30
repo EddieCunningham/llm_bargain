@@ -27,6 +27,7 @@ class Agent:
     system_prompt: str,
     max_tool_calls: int = 3,
     max_generation_per_turn: int = 2,
+    seed: int | None = None,
   ):
     self.agent_name = agent_name
     self.reservation_price = reservation_price
@@ -40,6 +41,8 @@ class Agent:
     self.messages: list[dict] = [{"role": "system", "content": system_prompt}]
 
     self.tool_errors = []
+
+    self.rng = np.random.default_rng(seed) if seed is not None else None
 
   def read_messages(self, filename: str | None = None) -> str:
     """
@@ -107,7 +110,8 @@ class Agent:
       context = model.apply_chat_template(self.messages, tools)
 
       # Generate a response
-      response = model.generate_from_context(context)
+      seed = int(self.rng.integers(2**31)) if self.rng is not None else None
+      response = model.generate_from_context(context, seed=seed)
 
       # Extract the tool calls.  parse_response looks through prefix=context for the start
       # of this current turn, then prepends response with it, and then parses both using

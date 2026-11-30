@@ -78,3 +78,36 @@ def test_vllm_backend_sends_the_shared_params_to_the_server():
   assert body["stop_token_ids"] == [10, 11]
   for key, value in Qwen3p5ChatModel.SAMPLING_PARAMS.items():
     assert body[key] == value
+
+
+def test_hf_backend_seeds_torch_before_sampling():
+  model = object.__new__(Qwen3p5ChatModel)
+  model.tokenizer = FakeTokenizer()
+  model.model = RecordingModel()
+  model.max_new_tokens = 7
+
+  model.generate_from_context("prompt", seed=1234)
+  assert torch.initial_seed() == 1234
+
+
+def test_vllm_backend_sends_the_seed_to_the_server():
+  bodies = []
+
+  def handler(request):
+    bodies.append(json.loads(request.content))
+    return httpx2.Response(200, json={
+      "id": "cmpl-0", "object": "text_completion", "created": 0, "model": "Qwen/Qwen3.5-4B",
+      "choices": [{"index": 0, "text": "reply<|im_end|>", "finish_reason": "stop", "logprobs": None}],
+    })
+
+  model = object.__new__(VLLMQwen3p5ChatModel)
+  model.client = OpenAI(base_url="http://server/v1", api_key="k", http_client=httpx2.Client(transport=httpx2.MockTransport(handler)))
+  model.model_name = "Qwen/Qwen3.5-4B"
+  model.max_new_tokens = 7
+  model.eos_token_ids = [10, 11]
+
+  model.generate_from_context("prompt", seed=99)
+  model.generate_from_context("prompt")
+
+  assert bodies[0]["seed"] == 99
+  assert bodies[1].get("seed") is None

@@ -4,6 +4,9 @@ import matplotlib
 
 matplotlib.use("Agg")
 
+import dataclasses
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -25,8 +28,8 @@ RECORD = {
 }
 
 
-def make_item(low=100.0, high=200.0, listed=150.0, name="Bike"):
-  return ListedItem(name, "desc", "feat", "https://example.invalid/x.jpg", low, high, listed)
+def make_item(low=100.0, high=200.0, name="Bike"):
+  return ListedItem(name, "desc", "feat", "https://example.invalid/x.jpg", low, high)
 
 
 def all_text(fig):
@@ -40,14 +43,14 @@ def test_price_strings_with_commas_and_dollars():
   assert _price_str_to_float("$9.99") == 9.99
 
 
-def test_record_to_item_parses_prices_and_keeps_listed_price():
-  item = record_to_item(RECORD, listed_price=700.0)
-  assert (item.lowest_price, item.highest_price, item.listed_price) == (509.99, 1123.5, 700.0)
+def test_record_to_item_parses_prices():
+  item = record_to_item(RECORD)
+  assert (item.lowest_price, item.highest_price) == (509.99, 1123.5)
   assert item.image_url == RECORD["img"]
 
 
 def test_display_shows_name_listed_price_and_range():
-  fig = make_item(low=129.24, high=254.99, listed=220.0, name="Sony WH-1000XM5 Headphones").display(PHOTO, show=False)
+  fig = make_item(low=129.24, high=254.99, name="Sony WH-1000XM5 Headphones").display(PHOTO, show=False, listed_price=220.0)
   text = all_text(fig)
   assert "Sony WH-1000XM5 Headphones" in text
   assert "listed $220.00" in text
@@ -56,7 +59,7 @@ def test_display_shows_name_listed_price_and_range():
 
 def test_display_draws_dollar_signs_literally():
   # Matplotlib reads text between two "$" as mathtext, which deletes the signs and italicizes the middle.
-  fig = make_item(low=499.99, high=999.99, listed=999.99, name="Gift card $50 for $45").display(PHOTO, show=False)
+  fig = make_item(low=499.99, high=999.99, name="Gift card $50 for $45").display(PHOTO, show=False, listed_price=999.99)
   ax_image, ax_price = fig.axes
   texts = [ax_image.title, ax_price.xaxis.label, *ax_price.texts]
   for text in texts:
@@ -64,13 +67,22 @@ def test_display_draws_dollar_signs_literally():
 
 
 def test_display_keeps_a_listed_price_outside_the_range_in_view():
-  ax_price = make_item(low=100.0, high=200.0, listed=260.0).display(PHOTO, show=False).axes[1]
+  ax_price = make_item(low=100.0, high=200.0).display(PHOTO, show=False, listed_price=260.0).axes[1]
   left, right = ax_price.get_xlim()
   assert left < 100.0 and right > 260.0
 
 
+def test_display_without_a_listed_price_shows_only_the_range():
+  fig = make_item(low=100.0, high=200.0).display(PHOTO, show=False)
+  ax_price = fig.axes[1]
+  assert "listed" not in all_text(fig)
+  assert len(ax_price.lines) == 0
+  left, right = ax_price.get_xlim()
+  assert 90.0 < left < 100.0 and 200.0 < right < 210.0
+
+
 def test_display_handles_a_zero_width_range():
-  ax_price = make_item(low=50.0, high=50.0, listed=50.0).display(PHOTO, show=False).axes[1]
+  ax_price = make_item(low=50.0, high=50.0).display(PHOTO, show=False, listed_price=50.0).axes[1]
   left, right = ax_price.get_xlim()
   assert left < 50.0 < right
 
@@ -104,9 +116,9 @@ def test_main_uses_an_explicit_listed_price(monkeypatch, tmp_path):
   shown = {}
   original = ListedItem.display
 
-  def spy(self, image=None, show=True):
-    shown["listed"] = self.listed_price
-    return original(self, image, show)
+  def spy(self, image=None, show=True, listed_price=None):
+    shown["listed"] = listed_price
+    return original(self, image, show, listed_price)
 
   monkeypatch.setattr(ListedItem, "display", spy)
   main(["0", "--listed-price", "650", "--save", str(tmp_path / "x.png")])
@@ -135,3 +147,11 @@ def test_load_amazon_items_explains_missing_data(monkeypatch, tmp_path):
   monkeypatch.setenv("LLM_BARGAIN_WS", str(tmp_path))
   with pytest.raises(FileNotFoundError, match="No AmazonHistoryPrice files"):
     item_module.load_amazon_items()
+
+
+def test_record_to_item_turns_missing_text_into_empty_strings():
+  # pandas fills a field that is absent from the JSON with the float nan, which json.dumps writes as invalid JSON.
+  record = dict(RECORD, description=float("nan"), features=float("nan"), img=float("nan"))
+  item = record_to_item(record)
+  assert (item.description, item.features, item.image_url) == ("", "", "")
+  json.dumps(dataclasses.asdict(item), allow_nan=False)

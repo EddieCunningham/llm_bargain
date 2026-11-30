@@ -13,7 +13,7 @@ from llm_bargain.engine import (
   DealOutcome, Event, GameScenario, NegotiationSimulator, ToolType, ToolUsageError, event_batch_to_text
 )
 
-ITEM = ListedItem("Used Laptop", "desc", "feat", "https://example.invalid/x.jpg", 800.0, 1500.0, 1400.0)
+ITEM = ListedItem("Used Laptop", "desc", "feat", "https://example.invalid/x.jpg", 800.0, 1500.0)
 
 
 class ScriptedAgent(Agent):
@@ -93,6 +93,33 @@ def test_accepting_your_own_offer_is_a_tool_usage_error():
   sim.offer_log.append(engine.Offer(sim.seller, 1400.0, 0))
   with pytest.raises(ToolUsageError):
     sim.respond_to_offer(sim.seller, True)
+
+
+def test_an_offer_takes_only_one_response():
+  sim = make_sim()
+  sim.offer_log.append(engine.Offer(sim.seller, 1400.0, 0))
+  sim.respond_to_offer(sim.buyer, False)
+  with pytest.raises(ToolUsageError, match="already responded"):
+    sim.respond_to_offer(sim.buyer, True)
+
+
+def test_a_rejected_offer_cannot_be_accepted_on_a_later_turn():
+  # The seller rejects the buyer's 1000, the buyer only sends a message, and the seller then tries to accept the 1000.
+  sim = make_sim(
+    seller_turns=[[("make_offer", {"price": 1400.0})], [("respond_to_offer", {"response": False})], [("respond_to_offer", {"response": True})]],
+    buyer_turns=[[("make_offer", {"price": 1000.0})], [("send_message", {"content": "Are you sure?"})]],
+  )
+  with pytest.raises(ToolUsageError, match="already responded"):
+    sim.run()
+
+
+def test_a_new_offer_after_a_rejection_can_be_accepted():
+  sim = make_sim(
+    seller_turns=[[("make_offer", {"price": 1400.0})], [("respond_to_offer", {"response": False})], [("respond_to_offer", {"response": True})]],
+    buyer_turns=[[("make_offer", {"price": 1000.0})], [("make_offer", {"price": 1100.0})]],
+  )
+  summary = sim.run()
+  assert (summary.deal_outome, summary.deal_price) == (DealOutcome.DEAL, 1100.0)
 
 
 def test_quit_negotiation_works_before_any_outcome():
@@ -232,3 +259,50 @@ def test_no_offer_or_accept_after_quitting_but_messages_still_send():
   modifiers, _ = sim.extract_simulation_events(sim.pop_event_batch())
   agent_quit, agent_accepted, deal_price, _ = modifiers
   assert (agent_quit, agent_accepted, deal_price) == (True, False, None)
+
+
+########################################################################################################
+# Running several negotiations at once
+
+
+def test_run_simulations_returns_each_summary_in_order():
+  sims = [
+    make_sim(seller_turns=[[("make_offer", {"price": 1400.0})]], buyer_turns=[[("respond_to_offer", {"response": True})]]),
+    make_sim(seller_turns=[[("make_offer", {"price": 1300.0})]], buyer_turns=[[("quit_negotiation", {})]]),
+  ]
+  summaries = engine.run_simulations(sims)
+  assert [s.deal_outome for s in summaries] == [DealOutcome.DEAL, DealOutcome.NO_DEAL]
+  assert [s.seller_offers for s in summaries] == [[1400.0], [1300.0]]
+  assert summaries[0].deal_price == 1400.0
+
+
+def test_run_simulations_plays_the_negotiations_at_the_same_time():
+  import threading
+
+  # Every seller waits on its first turn until all of them have started one. Played one after
+  # another, the first seller would wait alone and the barrier would time out.
+  barrier = threading.Barrier(3, timeout=5)
+
+  class WaitingSeller(ScriptedAgent):
+    def take_turn(self, observation, tools):
+      barrier.wait()
+      super().take_turn(observation, tools)
+
+  sims = []
+  for _ in range(3):
+    sim = make_sim(seller_turns=[[("quit_negotiation", {})]])
+    sim.seller.__class__ = WaitingSeller
+    sims.append(sim)
+  summaries = engine.run_simulations(sims)
+  assert [s.deal_outome for s in summaries] == [DealOutcome.NO_DEAL] * 3
+
+
+def test_run_simulations_rejects_an_agent_shared_by_two_negotiations():
+  sim = make_sim()
+  other = NegotiationSimulator(ScriptedAgent("buyer", 1200.0, []), sim.seller, ITEM)
+  with pytest.raises(ValueError):
+    engine.run_simulations([sim, other])
+
+
+def test_run_simulations_with_no_negotiations():
+  assert engine.run_simulations([]) == []

@@ -8,7 +8,7 @@ from llm_bargain.item import ListedItem
 from llm_bargain.agent import Agent
 from llm_bargain.engine import Event, NegotiationSimulator, ToolType
 
-ITEM = ListedItem("Used Laptop", "desc", "feat", "https://example.invalid/x.jpg", 800.0, 1500.0, 1400.0)
+ITEM = ListedItem("Used Laptop", "desc", "feat", "https://example.invalid/x.jpg", 800.0, 1500.0)
 
 
 def make_simulator():

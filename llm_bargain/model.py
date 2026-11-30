@@ -20,9 +20,9 @@ class AbstractChatModel(abc.ABC):
     raise NotImplementedError
 
   @abc.abstractmethod
-  def generate_from_context(self, context: str) -> str:
+  def generate_from_context(self, context: str, seed: int | None = None) -> str:
     """
-    Generate the response
+    Generate the response.
     """
     raise NotImplementedError
 
@@ -103,10 +103,14 @@ class Qwen3p5ChatModel(AbstractChatModel):
     )
     return context
 
-  def generate_from_context(self, context: str) -> str:
+  def generate_from_context(self, context: str, seed: int | None = None) -> str:
     """
     Generate the response
     """
+
+    # Seed torch's global generator
+    if seed is not None:
+      torch.manual_seed(seed)
 
     # Tokenize the context
     tokens = self.tokenizer(
@@ -179,7 +183,7 @@ class VLLMQwen3p5ChatModel(AbstractChatModel):
     )
     return context
 
-  def generate_from_context(self, context: str) -> str:
+  def generate_from_context(self, context: str, seed: int | None = None) -> str:
     """
     Generate the response
     """
@@ -187,6 +191,7 @@ class VLLMQwen3p5ChatModel(AbstractChatModel):
       model=self.model_name,
       prompt=context,
       max_tokens=self.max_new_tokens,
+      seed=seed,
       extra_body={
         "stop_token_ids": self.eos_token_ids, # Stop on <|im_end|> or <|endoftext|>
         "skip_special_tokens": False, # Keep <think>, <tool_call>, etc. in the text

@@ -14,7 +14,7 @@ from llm_bargain.agent import Agent
 from llm_bargain.engine import NegotiationSimulator, ToolType
 from llm_bargain.model import Qwen3p5ChatModel
 
-ITEM = ListedItem("Used Laptop", "desc", "feat", "https://example.invalid/x.jpg", 800.0, 1500.0, 1400.0)
+ITEM = ListedItem("Used Laptop", "desc", "feat", "https://example.invalid/x.jpg", 800.0, 1500.0)
 
 
 @pytest.fixture(scope="module")
@@ -36,9 +36,11 @@ class ScriptedChatModel(Qwen3p5ChatModel):
     self.enable_thinking = False
     self.completions = list(completions)
     self.prompts = []
+    self.seeds = []
 
-  def generate_from_context(self, context):
+  def generate_from_context(self, context, seed=None):
     self.prompts.append(context)
+    self.seeds.append(seed)
     assert self.completions, "take_turn asked for more completions than the test scripted"
     return self.completions.pop(0) + "<|im_end|>"
 
@@ -149,3 +151,24 @@ def test_unknown_tools_and_bad_argument_names_become_errors(tokenizer):
   assert "unexpected keyword argument 'amount'" in tool_results[1]
   assert queued_offers(simulator) == [1400]
   assert len(seller.tool_errors) == 2
+
+
+def test_an_agent_without_a_seed_lets_the_model_pick_its_randomness(tokenizer):
+  seller, model, simulator = setup(tokenizer, ["Let me think.", "Still thinking."])
+  seller.take_turn("Hello", simulator.get_tools_for(seller))
+  seller.take_turn("Hello again", simulator.get_tools_for(seller))
+  assert model.seeds == [None, None]
+
+
+def test_a_seeded_agent_gives_each_generation_its_own_reproducible_seed(tokenizer):
+  def seeds_for(agent_seed):
+    seller, model, simulator = setup(tokenizer, ["One.", "Two.", "Three."], seed=agent_seed)
+    for observation in ["a", "b", "c"]:
+      seller.take_turn(observation, simulator.get_tools_for(seller))
+    return model.seeds
+
+  first = seeds_for(5)
+  assert all(isinstance(seed, int) for seed in first)
+  assert len(set(first)) == 3
+  assert seeds_for(5) == first
+  assert seeds_for(6) != first
