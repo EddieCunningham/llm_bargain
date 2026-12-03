@@ -44,7 +44,47 @@ def test_run_negotiation_builds_the_item_from_a_row_of_the_item_dataset(monkeypa
   monkeypatch.setattr(pdb, "set_trace", lambda *args, **kwargs: None)
   monkeypatch.setattr(sys, "argv", ["run_negotiation", "--item", "0", "--num-simulations", "1", "--output-dir", str(tmp_path)])
 
+  # runpy runs a fresh copy of the script, so a copy imported by another test must not linger.
+  monkeypatch.delitem(sys.modules, "llm_bargain.run_negotiation", raising=False)
   runpy.run_module("llm_bargain.run_negotiation", run_name="__main__")
 
   saved = json.loads((tmp_path / "item.json").read_text())
   assert (saved["name"], saved["lowest_price"], saved["highest_price"]) == ("Schwinn mountain bike", 75.0, 150.0)
+
+
+def test_main_runs_many_settings_in_one_process_and_loads_the_dataset_and_models_once(monkeypatch, tmp_path):
+  import llm_bargain.run_negotiation as run_negotiation
+  catalog = pd.DataFrame([dict(
+    name=f"item {i}", description="", features="", image_url="",
+    lowest_price=10.0*(i + 1), highest_price=20.0*(i + 1), source="craigslist", split="test",
+  ) for i in range(2)])
+  loads = []
+  built = []
+
+  def counting_dataset():
+    loads.append(1)
+    return catalog
+
+  def counting_model(**kwargs):
+    built.append(kwargs["model_name"])
+    return QuittingChatModel(**kwargs)
+
+  monkeypatch.setattr(run_negotiation, "get_item_dataset", counting_dataset)
+  monkeypatch.setattr(run_negotiation, "VLLMQwen3p5ChatModel", counting_model)
+  monkeypatch.setattr(run_negotiation, "fetch_image", lambda url: (_ for _ in ()).throw(ValueError("no image")))
+  run_negotiation.load_item_dataset.cache_clear()
+  run_negotiation.make_model.cache_clear()
+
+  for i in range(2):
+    run_negotiation.main([
+      "--item", str(i), "--num-simulations", "1", "--output-dir", str(tmp_path / f"item{i}"),
+      "--seller-model", "Qwen/Qwen3.5-0.8B", "--buyer-model", "Qwen/Qwen3.5-4B",
+      "--seller-base-url", "http://a:8000/v1", "--buyer-base-url", "http://b:8001/v1",
+    ])
+  run_negotiation.load_item_dataset.cache_clear()
+  run_negotiation.make_model.cache_clear()
+
+  # Each call negotiates over its own item, from a dataset and models built once.
+  assert [json.loads((tmp_path / f"item{i}" / "item.json").read_text())["name"] for i in range(2)] == ["item 0", "item 1"]
+  assert len(loads) == 1
+  assert sorted(built) == ["Qwen/Qwen3.5-0.8B", "Qwen/Qwen3.5-4B"]

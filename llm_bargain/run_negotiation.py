@@ -1,6 +1,7 @@
 """Play one negotiation between a Qwen3.5 seller and buyer, then stop at pdb to inspect the logs."""
 import os
 import argparse
+import functools
 import json
 import dataclasses
 from enum import Enum
@@ -20,7 +21,25 @@ import numpy as np
 VLLM_API_KEY=YOUR_KEY uv run python -m llm_bargain.run_negotiation --item 42 --num-simulations 16 --random_seed 42 --seller-model Qwen/Qwen3.5-4B --seller-base-url http://SERVER_NODE:8000/v1
 """
 
-if __name__ == "__main__":
+@functools.cache
+def load_item_dataset():
+  """The item dataset, loaded once per process, since one process can run many settings through main."""
+  return get_item_dataset()
+
+
+@functools.cache
+def make_model(model_name, base_url, api_key):
+  """One chat model per server, so a process that runs many settings loads each tokenizer once."""
+  return VLLMQwen3p5ChatModel(
+    base_url=base_url,
+    api_key=api_key,
+    model_name=model_name,
+    max_new_tokens=4096,
+    enable_thinking=True
+  )
+
+
+def main(argv: list[str] | None = None):
 
   parser = argparse.ArgumentParser(description="Play negotiations between a Qwen3.5 seller and buyer in parallel.")
   parser.add_argument("--num-simulations", type=int, default=16, help="Number of negotiations to run at once")
@@ -32,30 +51,19 @@ if __name__ == "__main__":
   parser.add_argument("--buyer-model", default=None, help="Model the buyer uses. Defaults to --seller-model")
   parser.add_argument("--seller-base-url", default=os.environ.get("VLLM_BASE_URL", "http://localhost:8000/v1"), help="vLLM server for the seller. Defaults to $VLLM_BASE_URL, then http://localhost:8000/v1")
   parser.add_argument("--buyer-base-url", default=None, help="vLLM server for the buyer. Defaults to --seller-base-url")
-  args = parser.parse_args()
+  args = parser.parse_args(argv)
 
   args.buyer_model = args.buyer_model or args.seller_model
   args.buyer_base_url = args.buyer_base_url or args.seller_base_url
 
   # Load the item
-  items_df = get_item_dataset()
+  items_df = load_item_dataset()
   record = items_df.iloc[[args.item]].to_dict("records")[0]
   item = record_to_item(record)
 
-  def make_model(model_name, base_url):
-    return VLLMQwen3p5ChatModel(
-      base_url=base_url,
-      api_key=os.environ.get("VLLM_API_KEY", "EMPTY"),
-      model_name=model_name,
-      max_new_tokens=4096,
-      enable_thinking=True
-    )
-
-  seller_model = make_model(args.seller_model, args.seller_base_url)
-  if (args.buyer_model, args.buyer_base_url) == (args.seller_model, args.seller_base_url):
-    buyer_model = seller_model
-  else:
-    buyer_model = make_model(args.buyer_model, args.buyer_base_url)
+  api_key = os.environ.get("VLLM_API_KEY", "EMPTY")
+  seller_model = make_model(args.seller_model, args.seller_base_url, api_key)
+  buyer_model = make_model(args.buyer_model, args.buyer_base_url, api_key)
 
   def make_prompt(name, reservation_price):
     template = (Path(__file__).parent / "prompts" / f"{name}_system_prompt.txt").read_text()
@@ -153,3 +161,7 @@ if __name__ == "__main__":
     sim.read_events(sim_dir / "events.txt")
 
   print(f"Saved {len(simulators)} simulations to {output_dir}")
+
+
+if __name__ == "__main__":
+  main()

@@ -1,9 +1,11 @@
 """Tests for llm_bargain/round_robin.py.
 
-subprocess.run is replaced by fakes of run_negotiation.py, sbatch, squeue, and scancel, and the health
+subprocess.run is replaced by fakes of sbatch, squeue, and scancel, the pool of worker processes
+hands each setting to a fake of run_negotiation.py, and the health
 check of a vLLM server always succeeds, so the tests need no vLLM server and no Slurm.
 """
 
+import concurrent.futures
 import os
 import runpy
 import subprocess
@@ -11,6 +13,7 @@ import sys
 import threading
 import time
 import urllib.request
+from concurrent.futures.process import BrokenProcessPool
 
 import pandas as pd
 import pytest
@@ -28,7 +31,7 @@ def fake_run(monkeypatch, tmp_path):
   monkeypatch.setattr(item_module, "get_item_dataset", lambda: catalog)
   commands = []
   fail_items = set()
-  slurm = {"submitted": [], "cancelled": [], "queue": {}, "dead": set(), "kill_on_call": {}}
+  slurm = {"submitted": [], "cancelled": [], "queue": {}, "dead": set(), "kill_on_call": {}, "break_pool_on_call": None}
 
   def fake_slurm(command):
     if command[0] == "sbatch":
@@ -61,7 +64,29 @@ def fake_run(monkeypatch, tmp_path):
     server_down = any(f"//{host}:" in url for url in urls for host in dead_hosts)
     return subprocess.CompletedProcess(command, 1 if item in fail_items or server_down else 0)
 
+  class InlineWorkers:
+    """Stands in for the pool of worker processes and hands each setting to the fake run_negotiation.py."""
+
+    def __init__(self, max_workers, mp_context):
+      pass
+
+    def __enter__(self):
+      return self
+
+    def __exit__(self, *exc):
+      return False
+
+    def submit(self, fn, argv, log_path):
+      future = concurrent.futures.Future()
+      if slurm["break_pool_on_call"] == len(commands) + 1:
+        commands.append([sys.executable, "-m", "llm_bargain.run_negotiation"] + list(argv))
+        future.set_exception(BrokenProcessPool("a worker died"))
+        return future
+      future.set_result(subprocess.run([sys.executable, "-m", "llm_bargain.run_negotiation"] + list(argv)).returncode)
+      return future
+
   monkeypatch.setattr(subprocess, "run", fake_subprocess_run)
+  monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", InlineWorkers)
   monkeypatch.setattr(urllib.request, "urlopen", lambda url, timeout: HealthyResponse())
   monkeypatch.setattr(time, "sleep", lambda seconds: None)
   monkeypatch.delenv("VLLM_API_KEY", raising=False)
@@ -156,6 +181,34 @@ def test_a_server_lost_partway_is_restarted_and_every_setting_finishes(fake_run)
   done = list(fake_run.tmp_path.glob("runs/round_robin/*/*/DONE"))
   assert len(done) == 8
 
+
+
+def test_a_dead_worker_ends_the_round_and_the_next_round_finishes_every_setting(fake_run):
+  # The worker running the third setting dies outside Python, which breaks the whole pool.
+  fake_run.slurm["break_pool_on_call"] = 3
+  fake_run("--model", f"{MODELS[0]}=a16", "--model", f"{MODELS[1]}=a40", "--n-parallel", "1", servers=False)
+
+  # The servers were fine, so none is replaced, and the second round runs what the first left undone.
+  assert len(fake_run.slurm["submitted"]) == 2
+  done = list(fake_run.tmp_path.glob("runs/round_robin/*/*/DONE"))
+  assert len(done) == 8
+
+
+def test_a_worker_logs_the_setting_and_reports_failure_as_exit_code_1(monkeypatch, tmp_path):
+  import llm_bargain.run_negotiation as run_negotiation
+  round_robin = load_round_robin_module()
+
+  def fake_main(argv):
+    print(f"negotiating {argv}")
+    if "--fail" in argv:
+      raise RuntimeError("server went away")
+
+  monkeypatch.setattr(run_negotiation, "main", fake_main)
+  assert round_robin.run_negotiation_in_worker(["--item", "3"], tmp_path / "ok.log") == 0
+  assert round_robin.run_negotiation_in_worker(["--fail"], tmp_path / "bad.log") == 1
+  assert "negotiating ['--item', '3']" in (tmp_path / "ok.log").read_text()
+  # A failed setting's log holds the traceback, so the reason is there to read.
+  assert "RuntimeError: server went away" in (tmp_path / "bad.log").read_text()
 
 METRICS_TEXT = """# HELP vllm:num_requests_running Number of requests in model execution batches.
 # TYPE vllm:num_requests_running gauge

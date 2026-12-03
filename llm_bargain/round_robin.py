@@ -1,12 +1,14 @@
 """
 Run the round robin. Every seller model plays every buyer model on every item of one split, and each
-(seller, buyer, item) setting is one call to run_negotiation.py.
+(seller, buyer, item) setting is one call to the main function of run_negotiation.py.
 
 Each model needs a vLLM server. --model MODEL=GPU_TYPE has the script submit a Slurm job that serves
 the model on one GPU of that type, wait until the server answers, and cancel the job when the round robin
-ends. --server MODEL=URL uses a server that is already running instead. The script sends
-run_negotiation.py calls to the servers, --n-parallel at a time. A setting whose output folder holds a
-DONE file is skipped, so a run that dies partway can be started again with the same command.
+ends. --server MODEL=URL uses a server that is already running instead. --n-parallel worker processes
+run the settings, one setting at a time each. A worker imports run_negotiation.py and loads the item
+dataset and the tokenizers once, then runs setting after setting, so a setting spends its time on the
+servers rather than on starting Python. A setting whose output folder holds a DONE file is skipped, so a
+run that dies partway can be started again with the same command.
 
 A vLLM job can end before the round robin does, through preemption or its time limit. The script
 checks the servers while settings run and stops starting new settings once one is gone. It then
@@ -33,8 +35,11 @@ command with --server for every model, its own --shard, and the same --n-shards.
 import os
 import sys
 import argparse
+import contextlib
 import csv
 import itertools
+import multiprocessing
+import traceback
 import signal
 import subprocess
 import secrets
@@ -42,7 +47,8 @@ import time
 import threading
 import urllib.request
 from pathlib import Path
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from concurrent.futures.process import BrokenProcessPool
 import numpy as np
 from llm_bargain.item import get_item_dataset, data_root
 
@@ -203,8 +209,23 @@ def watch_servers(job_ids, stop, check_seconds):
       stop.set()
 
 
-def run_setting(setting, model_to_url, n_simulations, max_rounds) -> bool:
-  """Run one setting with run_negotiation.py and return whether it succeeded."""
+def run_negotiation_in_worker(argv, log_path) -> int:
+  """
+  Run run_negotiation.py's main with argv inside a worker process, with its output in log_path.
+  Return 0 on success and 1 on failure, like the script's exit code.
+  """
+  from llm_bargain import run_negotiation
+  with open(log_path, "w") as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+    try:
+      run_negotiation.main(argv)
+      return 0
+    except Exception:
+      traceback.print_exc()
+      return 1
+
+
+def run_setting(setting, model_to_url, n_simulations, max_rounds, workers) -> bool:
+  """Run one setting on one of the worker processes and return whether it succeeded."""
   seller, buyer, item_index = setting
   output_dir = output_dir_for(seller, buyer, item_index)
   command = [
@@ -220,31 +241,43 @@ def run_setting(setting, model_to_url, n_simulations, max_rounds) -> bool:
     "--buyer-base-url", model_to_url[buyer],
   ]
 
-  # Each setting's output goes to its own log file, since many run at once.
+  # Each setting's output goes to its own log file, since many run at once. The worker gets the
+  # arguments the script would get on the command line.
   output_dir.parent.mkdir(parents=True, exist_ok=True)
-  with open(output_dir.parent / f"{output_dir.name}.log", "w") as log:
-    result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+  returncode = workers.submit(run_negotiation_in_worker, command[3:], output_dir.parent / f"{output_dir.name}.log").result()
 
   # run_negotiation.py writes its files one by one, so DONE marks a setting whose files are all there.
-  if result.returncode == 0:
+  if returncode == 0:
     (output_dir / "DONE").touch()
-  return result.returncode == 0
+  return returncode == 0
 
 
 def run_all(todo, model_to_url, args, stop) -> int:
   """
-  Run the settings in todo, args.n_parallel at a time, and report progress as they finish. Once stop
-  is set, settings that have not started are skipped. Return the number of settings that succeeded.
+  Run the settings in todo on args.n_parallel worker processes, and report progress as they finish.
+  One thread per worker hands out the settings, so a setting starts only while stop is unset. Once
+  stop is set, settings that have not started are skipped. Return the number of settings that
+  succeeded.
   """
   def run(setting):
     if stop.is_set():
       return None
-    return run_setting(setting, model_to_url, args.n_simulations, args.max_rounds)
+    try:
+      return run_setting(setting, model_to_url, args.n_simulations, args.max_rounds, workers)
+    except BrokenProcessPool:
+      # A worker died outside Python, for example when the job ran out of memory, and the pool can run
+      # nothing more. Ending the round lets the next one start a fresh pool.
+      if not stop.is_set():
+        print(f"A worker process died while running {setting}. The round ends, and the next round starts new workers.")
+      stop.set()
+      return False
 
   start = time.time()
   n_finished = 0
   n_succeeded = 0
-  with ThreadPoolExecutor(max_workers=args.n_parallel) as executor:
+  # The workers start fresh interpreters, since a forked copy of this process would inherit its threads.
+  with ProcessPoolExecutor(max_workers=args.n_parallel, mp_context=multiprocessing.get_context("spawn")) as workers, \
+       ThreadPoolExecutor(max_workers=args.n_parallel) as executor:
     future_to_setting = {executor.submit(run, s): s for s in todo}
 
     # Report each setting as soon as it finishes, in whatever order that happens. If this loop is
@@ -282,7 +315,7 @@ if __name__ == "__main__":
   parser.add_argument("--split", default="test", help="Split of the item dataset to negotiate over")
   parser.add_argument("--n-simulations", type=int, default=3, help="Negotiations per setting")
   parser.add_argument("--max-rounds", type=int, default=10, help="Max rounds per negotiation")
-  parser.add_argument("--n-parallel", type=int, default=16, help="run_negotiation.py calls to run at once")
+  parser.add_argument("--n-parallel", type=int, default=16, help="Worker processes, each running one setting at a time")
   parser.add_argument("--shard", type=int, default=0, help="Which slice of the settings this call runs")
   parser.add_argument("--n-shards", type=int, default=1, help="How many slices the settings are split into")
   parser.add_argument("--limit", type=int, default=None, help="Run at most this many settings, for a smoke test")
