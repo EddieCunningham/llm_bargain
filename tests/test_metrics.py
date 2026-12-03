@@ -1,4 +1,4 @@
-"""Tests for compute_metrics in llm_bargain/engine.py.
+"""Tests for compute_metrics in llm_bargain/eval.py.
 
 Each test builds SimulationSummary records by hand, so the expected metric values follow directly
 from the paper's definitions.
@@ -8,7 +8,8 @@ import math
 
 import pytest
 
-from llm_bargain.engine import DealOutcome, GameScenario, SimulationSummary, compute_metrics
+from llm_bargain.engine import DealOutcome, GameScenario, SimulationSummary
+from llm_bargain.eval import compute_metrics
 
 
 def summary(seller_offers, buyer_offers, deal_price=None, b=1200.0, s=900.0, num_rounds=5):

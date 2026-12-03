@@ -11,7 +11,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedTokenize
 from pathlib import Path
 from llm_bargain.agent import Agent
 from llm_bargain.item import load_some_item, get_item_dataset, record_to_item, data_root, fetch_image
-from llm_bargain.engine import NegotiationSimulator, compute_metrics, run_simulations
+from llm_bargain.engine import NegotiationSimulator, run_simulations
 import wadler_lindig as wl
 from llm_bargain.model import Qwen3p5ChatModel, VLLMQwen3p5ChatModel
 import numpy as np
