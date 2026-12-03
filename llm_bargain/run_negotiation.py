@@ -10,17 +10,22 @@ import transformers
 from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedTokenizerBase
 from pathlib import Path
 from llm_bargain.agent import Agent
-from llm_bargain.item import load_some_item, load_amazon_items, record_to_item, data_root, fetch_image
+from llm_bargain.item import load_some_item, get_item_dataset, record_to_item, data_root, fetch_image
 from llm_bargain.engine import NegotiationSimulator, compute_metrics, run_simulations
 import wadler_lindig as wl
 from llm_bargain.model import Qwen3p5ChatModel, VLLMQwen3p5ChatModel
 import numpy as np
 
+"""
+VLLM_API_KEY=YOUR_KEY uv run python -m llm_bargain.run_negotiation --item 42 --num-simulations 16 --random_seed 42 --seller-model Qwen/Qwen3.5-4B --seller-base-url http://SERVER_NODE:8000/v1
+"""
+
 if __name__ == "__main__":
 
   parser = argparse.ArgumentParser(description="Play negotiations between a Qwen3.5 seller and buyer in parallel.")
   parser.add_argument("--num-simulations", type=int, default=16, help="Number of negotiations to run at once")
-  parser.add_argument("--item", type=int, default=10, help="Row of the AmazonHistoryPrice dataset to negotiate over")
+  parser.add_argument("--max_rounds", type=int, default=10, help="Max rounds to let the negotiation go on for")
+  parser.add_argument("--item", type=int, default=10, help="Row of the combined AmazonHistoryPrice and CraigslistBargains dataset to negotiate over")
   parser.add_argument("--random_seed", type=int, default=42, help="Random seed")
   parser.add_argument("--output-dir", type=Path, default=None, help="Where to save the results. Defaults to runs/negotiations/<seller model>_vs_<buyer model>/item<item>_seed<seed> under the workspace")
   parser.add_argument("--seller-model", default="Qwen/Qwen3.5-4B", help="Model the seller uses, as the seller's vLLM server names it")
@@ -33,8 +38,8 @@ if __name__ == "__main__":
   args.buyer_base_url = args.buyer_base_url or args.seller_base_url
 
   # Load the item
-  amazon_df = load_amazon_items()
-  record = amazon_df.iloc[[args.item]].to_dict("records")[0]
+  items_df = get_item_dataset()
+  record = items_df.iloc[[args.item]].to_dict("records")[0]
   item = record_to_item(record)
 
   def make_model(model_name, base_url):
@@ -80,8 +85,6 @@ if __name__ == "__main__":
       agent_name="seller",
       reservation_price=s,
       is_seller=True,
-      # Change. The seller plays with the seller's model.
-      # model=model,
       model=seller_model,
       system_prompt=make_prompt("seller", s),
       seed=int(agent_seed_rng.integers(2**31)),
@@ -90,22 +93,18 @@ if __name__ == "__main__":
       agent_name="buyer",
       reservation_price=b,
       is_seller=False,
-      # Change. The buyer plays with the buyer's model.
-      # model=model,
       model=buyer_model,
       system_prompt=make_prompt("buyer", b),
       seed=int(agent_seed_rng.integers(2**31)),
     )
 
-    sim = NegotiationSimulator(buyer, seller, item, max_rounds=10)
+    sim = NegotiationSimulator(buyer, seller, item, max_rounds=args.max_rounds)
     simulators.append(sim)
 
   # Run the simulation
   summaries = run_simulations(simulators)
 
   # Save off the item, each simulation summary, the messages for buyer and seller, and events for the simulator
-  # Change. The default folder groups runs by pairing, using the model names without their organization prefix.
-  # output_dir = args.output_dir or data_root() / "runs" / "negotiations" / f"item{args.item}_seed{args.random_seed}"
   pairing = f"{args.seller_model.split('/')[-1]}_vs_{args.buyer_model.split('/')[-1]}"
   output_dir = args.output_dir or data_root() / "runs" / "negotiations" / pairing / f"item{args.item}_seed{args.random_seed}"
   output_dir.mkdir(parents=True, exist_ok=True)
@@ -115,8 +114,6 @@ if __name__ == "__main__":
     return json.dumps(obj, indent=indent, default=lambda o: o.name if isinstance(o, Enum) else str(o))
 
   config = {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()}
-  # Change. The args already hold both models and both server URLs.
-  # (output_dir / "config.json").write_text(to_json(dict(config, model_name=model.model_name)))
   (output_dir / "config.json").write_text(to_json(config))
   (output_dir / "item.json").write_text(to_json(dict(index=args.item, **dataclasses.asdict(item))))
 

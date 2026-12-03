@@ -13,7 +13,7 @@ import pytest
 from PIL import Image
 
 from llm_bargain import item as item_module
-from llm_bargain.item import ListedItem, _price_str_to_float, data_root, main, record_to_item
+from llm_bargain.item import ListedItem, _price_str_to_float, data_root, main, record_to_item, amazon_record_to_item, craigslist_record_to_item
 
 PHOTO = Image.fromarray(np.full((40, 30, 3), 200, dtype=np.uint8))
 
@@ -43,8 +43,8 @@ def test_price_strings_with_commas_and_dollars():
   assert _price_str_to_float("$9.99") == 9.99
 
 
-def test_record_to_item_parses_prices():
-  item = record_to_item(RECORD)
+def test_amazon_record_to_item_parses_prices():
+  item = amazon_record_to_item(RECORD)
   assert (item.lowest_price, item.highest_price) == (509.99, 1123.5)
   assert item.image_url == RECORD["img"]
 
@@ -149,9 +149,108 @@ def test_load_amazon_items_explains_missing_data(monkeypatch, tmp_path):
     item_module.load_amazon_items()
 
 
-def test_record_to_item_turns_missing_text_into_empty_strings():
+def test_amazon_record_to_item_turns_missing_text_into_empty_strings():
   # pandas fills a field that is absent from the JSON with the float nan, which json.dumps writes as invalid JSON.
   record = dict(RECORD, description=float("nan"), features=float("nan"), img=float("nan"))
-  item = record_to_item(record)
+  item = amazon_record_to_item(record)
   assert (item.description, item.features, item.image_url) == ("", "", "")
   json.dumps(dataclasses.asdict(item), allow_nan=False)
+
+
+def craigslist_listing(title, price, image="x.jpg"):
+  # Both sides of a dialogue see the same listing, so each field holds the same value twice.
+  fields = dict(Title=title, Category="bike", Price=price, Description="A bike.", Images=image)
+  return {key: [value, value] for key, value in fields.items()}
+
+
+def test_load_craigslist_items_returns_each_listing_once(monkeypatch, tmp_path):
+  monkeypatch.setenv("LLM_BARGAIN_WS", str(tmp_path))
+  folder = tmp_path / "data/raw/craigslist_bargains"
+  folder.mkdir(parents=True)
+  # Every dialogue appears once per prompt template, and a listing can appear in several dialogues and splits.
+  rows = {
+    "train": [craigslist_listing("Schwinn", 150.0), craigslist_listing("Schwinn", 150.0), craigslist_listing("Trek", 300.0)],
+    "validation": [craigslist_listing("Schwinn", 150.0)],
+    "test": [craigslist_listing("Schwinn", 150.0, image="other.jpg"), craigslist_listing("Trek", 300.0)],
+  }
+  for split, listings in rows.items():
+    pd.DataFrame({"items": listings, "template_name": "best deal"}).to_parquet(folder / f"{split}.parquet")
+
+  df = item_module.load_craigslist_items()
+
+  assert df.columns.tolist() == ["title", "category", "price", "description", "image"]
+  assert df[["title", "price", "image"]].values.tolist() == [["Schwinn", 150.0, "x.jpg"], ["Trek", 300.0, "x.jpg"], ["Schwinn", 150.0, "other.jpg"]]
+  assert df.index.tolist() == [0, 1, 2]
+
+
+def test_load_craigslist_items_explains_missing_data(monkeypatch, tmp_path):
+  monkeypatch.setenv("LLM_BARGAIN_WS", str(tmp_path))
+  with pytest.raises(FileNotFoundError, match="CraigslistBargains"):
+    item_module.load_craigslist_items()
+
+
+def test_craigslist_record_to_item_uses_the_papers_price_range():
+  # A Craigslist listing has only a posted price, so the paper sets the highest price to it and the lowest to half of it.
+  record = dict(title="Schwinn mountain bike", category="bike", price=150.0, description="21 speeds.", image="bike/1.jpg")
+  item = craigslist_record_to_item(record)
+  assert item == ListedItem("Schwinn mountain bike", "21 speeds.", "", "bike/1.jpg", 75.0, 150.0)
+
+
+def test_craigslist_record_to_item_reads_a_row_of_load_craigslist_items(monkeypatch, tmp_path):
+  monkeypatch.setenv("LLM_BARGAIN_WS", str(tmp_path))
+  folder = tmp_path / "data/raw/craigslist_bargains"
+  folder.mkdir(parents=True)
+  for split in ["train", "validation", "test"]:
+    pd.DataFrame({"items": [craigslist_listing("Trek", 300.0)]}).to_parquet(folder / f"{split}.parquet")
+  record = item_module.load_craigslist_items().iloc[0].to_dict()
+  item = craigslist_record_to_item(record)
+  assert (item.name, item.lowest_price, item.highest_price) == ("Trek", 150.0, 300.0)
+  json.dumps(dataclasses.asdict(item), allow_nan=False)
+
+
+def fake_catalog(monkeypatch, n_amazon, n_craigslist):
+  amazon = pd.DataFrame([dict(RECORD, title=f"Amazon {i}") for i in range(n_amazon)])
+  craigslist = pd.DataFrame([
+    dict(title=f"Craigslist {i}", category="bike", price=100.0 + i, description="A bike.", image="bike/1.jpg")
+    for i in range(n_craigslist)
+  ])
+  monkeypatch.setattr(item_module, "load_amazon_items", lambda: amazon)
+  monkeypatch.setattr(item_module, "load_craigslist_items", lambda: craigslist)
+
+
+def test_get_item_dataset_lists_every_item_with_its_source(monkeypatch):
+  fake_catalog(monkeypatch, n_amazon=2, n_craigslist=3)
+  df = item_module.get_item_dataset()
+
+  assert df.columns.tolist() == [field.name for field in dataclasses.fields(ListedItem)] + ["source", "split"]
+  assert df["source"].tolist() == ["amazon"] * 2 + ["craigslist"] * 3
+  assert df["name"].tolist()[:3] == ["Amazon 0", "Amazon 1", "Craigslist 0"]
+  assert (df.loc[0, "lowest_price"], df.loc[0, "highest_price"]) == (509.99, 1123.5)
+  assert (df.loc[2, "lowest_price"], df.loc[2, "highest_price"]) == (50.0, 100.0)
+  assert set(df["split"]) <= {"train", "validation", "test"}
+
+
+def test_get_item_dataset_split_sizes_follow_the_fractions(monkeypatch):
+  fake_catalog(monkeypatch, n_amazon=8, n_craigslist=12)
+  df = item_module.get_item_dataset(train_fraction=0.5, validation_fraction=0.25, test_fraction=0.25)
+  assert df["split"].value_counts().to_dict() == {"train": 10, "validation": 5, "test": 5}
+
+
+def test_get_item_dataset_split_follows_the_seed(monkeypatch):
+  fake_catalog(monkeypatch, n_amazon=20, n_craigslist=20)
+  first = item_module.get_item_dataset(random_seed=1)["split"].tolist()
+  assert item_module.get_item_dataset(random_seed=1)["split"].tolist() == first
+  assert item_module.get_item_dataset(random_seed=2)["split"].tolist() != first
+
+
+def test_get_item_dataset_rejects_fractions_that_do_not_sum_to_one(monkeypatch):
+  fake_catalog(monkeypatch, n_amazon=2, n_craigslist=2)
+  with pytest.raises(ValueError, match="sum to 1"):
+    item_module.get_item_dataset(train_fraction=0.8, validation_fraction=0.1, test_fraction=0.2)
+
+
+def test_record_to_item_turns_a_row_of_the_item_dataset_back_into_its_item(monkeypatch):
+  fake_catalog(monkeypatch, n_amazon=1, n_craigslist=1)
+  df = item_module.get_item_dataset()
+  assert record_to_item(df.iloc[0].to_dict()) == amazon_record_to_item(RECORD | {"title": "Amazon 0"})
+  assert record_to_item(df.iloc[1].to_dict()) == ListedItem("Craigslist 0", "A bike.", "", "bike/1.jpg", 50.0, 100.0)

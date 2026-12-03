@@ -5,10 +5,11 @@ import random
 import re
 import textwrap
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 from matplotlib.ticker import StrMethodFormatter
 from PIL import Image
@@ -32,6 +33,31 @@ def load_amazon_items():
     )
   amazon_df = pd.concat([pd.read_json(f) for f in amazon_files], ignore_index=True)
   return amazon_df
+
+
+def load_craigslist_items():
+  """
+  Load the unique listings of CraigslistBargains, one row per listing, with the columns title,
+  category, price, description, and image.
+
+  The dataset files hold dialogues, and each dialogue appears once per promptsource template. Both
+  sides of a dialogue see the same listing, so the first side's copy describes it. A listing can
+  appear in several dialogues and in more than one split, so the rows carry no split.
+  """
+  raw = data_root() / "data/raw"
+  split_files = {split: raw / "craigslist_bargains" / f"{split}.parquet" for split in ("train", "validation", "test")}
+  missing = [path.name for path in split_files.values() if not path.exists()]
+  if missing:
+    raise FileNotFoundError(
+      f"Missing CraigslistBargains files {missing} under {raw / 'craigslist_bargains'}. Place the dataset's parquet "
+      "files there, or set LLM_BARGAIN_WS to a directory that contains them."
+    )
+  dialogues = pd.concat([pd.read_parquet(path, columns=["items"]) for path in split_files.values()], ignore_index=True)
+
+  fields = {"title": "Title", "category": "Category", "price": "Price", "description": "Description", "image": "Images"}
+  craigslist_df = pd.DataFrame({column: dialogues["items"].map(lambda listing: listing[key][0]) for column, key in fields.items()})
+  craigslist_df["price"] = craigslist_df["price"].astype(float)
+  return craigslist_df.drop_duplicates(ignore_index=True)
 
 
 def fetch_image(url: str, timeout: float = 10.0) -> Image.Image:
@@ -112,7 +138,7 @@ def _text(value) -> str:
   return "" if pd.isna(value) else value
 
 
-def record_to_item(record: dict[str,str]) -> ListedItem:
+def amazon_record_to_item(record: dict[str,str]) -> ListedItem:
   name = record["title"]
   description = _text(record["description"])
   features = _text(record["features"])
@@ -122,12 +148,72 @@ def record_to_item(record: dict[str,str]) -> ListedItem:
   return ListedItem(name, description, features, image_url, lowest_price, highest_price)
 
 
+def craigslist_record_to_item(record: dict) -> ListedItem:
+  """
+  Turn a row of load_craigslist_items into an item. A Craigslist listing has only a posted price, so,
+  as in Bergemann et al. (2026), the highest price is the posted price and the lowest is half of it.
+  The listing has no feature list, and its image is a path inside the dataset rather than a URL.
+  """
+  name = record["title"]
+  description = _text(record["description"])
+  image_url = _text(record["image"])
+  highest_price = float(record["price"])
+  lowest_price = 0.5*highest_price
+  return ListedItem(name, description, "", image_url, lowest_price, highest_price)
+
+
+def record_to_item(record: dict) -> ListedItem:
+  """
+  Turn a row of get_item_dataset into its item. The row holds every ListedItem field, and its source
+  and split columns are not part of the item.
+  """
+  return ListedItem(**{field.name: record[field.name] for field in fields(ListedItem)})
+
+
 def load_some_item() -> ListedItem:
   amazon_df = load_amazon_items()
   record = amazon_df.iloc[[10]].to_dict("records")[0]
-  item = record_to_item(record)
+  item = amazon_record_to_item(record)
   return item
 
+
+def get_item_dataset(
+  random_seed: int = 0,
+  train_fraction: float = 0.8,
+  validation_fraction: float = 0.085,
+  test_fraction: float = 0.115,
+) -> pd.DataFrame:
+  """
+  List every Amazon and Craigslist item, one row per item, with the fields of ListedItem, the source
+  ("amazon" or "craigslist"), and the split ("train", "validation", or "test").
+
+  The Amazon items come first, then the Craigslist items, each in the order their loader returns them.
+  The split shuffles all items together with random_seed and assigns the first train_fraction of the
+  shuffled items to train, the next validation_fraction to validation, and the rest to test. The
+  defaults are the 80/8.5/11.5 split of Bergemann et al. (2026).
+  """
+  if abs(train_fraction + validation_fraction + test_fraction - 1.0) > 1e-9:
+    raise ValueError(f"The split fractions must sum to 1, but they sum to {train_fraction + validation_fraction + test_fraction}.")
+
+  # Change. The raw Amazon records go through the Amazon parser.
+  amazon_items = [amazon_record_to_item(record) for record in load_amazon_items().to_dict("records")]
+  craigslist_items = [craigslist_record_to_item(record) for record in load_craigslist_items().to_dict("records")]
+  item_df = pd.DataFrame(
+    [asdict(item) for item in amazon_items + craigslist_items],
+    columns=[f.name for f in fields(ListedItem)],
+  )
+  item_df["source"] = ["amazon"] * len(amazon_items) + ["craigslist"] * len(craigslist_items)
+
+  n_items = len(item_df)
+  n_train = round(n_items*train_fraction)
+  n_validation = round(n_items*validation_fraction)
+  split_of_rank = ["train"] * n_train + ["validation"] * n_validation + ["test"] * (n_items - n_train - n_validation)
+  order = np.random.default_rng(random_seed).permutation(n_items)
+  split = [None] * n_items
+  for rank, row in enumerate(order):
+    split[row] = split_of_rank[rank]
+  item_df["split"] = split
+  return item_df
 
 def main(argv: list[str] | None = None):
   parser = argparse.ArgumentParser(description="Show an AmazonHistoryPrice product as a listing.")
@@ -140,7 +226,9 @@ def main(argv: list[str] | None = None):
   index = args.index if args.index is not None else 0
   record = items.iloc[index].to_dict()
   listed_price = args.listed_price if args.listed_price is not None else _price_str_to_float(record["list_price"])
-  item = record_to_item(record)
+  # Change. The raw Amazon record goes through the Amazon parser.
+  # item = record_to_item(record)
+  item = amazon_record_to_item(record)
   print(f"[{index}] {item.name}")
 
   if args.save:
