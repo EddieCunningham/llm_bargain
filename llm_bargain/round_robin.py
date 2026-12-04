@@ -365,6 +365,8 @@ if __name__ == "__main__":
 
   print(f"{len(models)} models, {len(item_indices)} items, {len(settings)} settings in this shard, {len(to_run())} to run")
 
+  # The vLLM jobs whose servers have answered, so a lost one is known to have worked.
+  served = set()
   try:
     for round_index in itertools.count(1):
       todo = to_run()
@@ -381,9 +383,18 @@ if __name__ == "__main__":
         model_to_job[model_name] = start_vllm_server(model_name, gpu_type, port, args)
         print(f"Submitted vLLM job {model_to_job[model_name]} for {model_name} on {gpu_type}")
 
-      for port, model_name in enumerate(model_to_gpu, start=8000):
-        model_to_url[model_name] = wait_for_vllm_server(model_to_job[model_name], port, args.hours)
-        print(f"{model_name} is serving at {model_to_url[model_name]}")
+      try:
+        for port, model_name in enumerate(model_to_gpu, start=8000):
+          model_to_url[model_name] = wait_for_vllm_server(model_to_job[model_name], port, args.hours)
+          served.add(model_to_job[model_name])
+          print(f"{model_name} is serving at {model_to_url[model_name]}")
+      except RuntimeError:
+        # A server that has served can reach its time limit while another one starts, and the next round
+        # replaces it. A job that never served points at a problem that a restart does not fix.
+        if any(job_id in served and not server_is_running(job_id) for job_id in model_to_job.values()):
+          print("A vLLM job that was serving ended while the servers restarted. The next round replaces it.")
+          continue
+        raise
 
       print(f"Round {round_index}. {len(todo)} settings to run.")
       stop = threading.Event()

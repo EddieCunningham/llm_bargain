@@ -182,6 +182,24 @@ def test_servers_are_cancelled_when_one_dies_before_serving(fake_run):
   assert sorted(fake_run.slurm["cancelled"]) == ["1000", "1001"]
 
 
+def test_a_server_that_reaches_its_time_limit_while_another_restarts_is_replaced_too(fake_run, monkeypatch):
+  # The first server dies when the third negotiation starts, which ends round 1. While round 2 waits
+  # for its replacement (job 1002 on gpu003), the second server, which served in round 1, reaches its
+  # time limit.
+  fake_run.slurm["kill_on_call"]["1000"] = 3
+
+  def health_check(url, timeout):
+    if "gpu003" in url:
+      fake_run.slurm["dead"].add("1001")
+    return HealthyResponse()
+  monkeypatch.setattr(urllib.request, "urlopen", health_check)
+
+  fake_run("--model", f"{MODELS[0]}=a16", "--model", f"{MODELS[1]}=a40", "--n-parallel", "1", servers=False)
+
+  # Both lost servers are replaced, and every setting finishes.
+  assert len(fake_run.slurm["submitted"]) == 4
+  assert len(list(fake_run.tmp_path.glob("runs/round_robin/*/*/DONE"))) == 8
+
 def test_a_server_lost_partway_is_restarted_and_every_setting_finishes(fake_run):
   # The first server dies when the third negotiation starts, as a preempted job would.
   fake_run.slurm["kill_on_call"]["1000"] = 3
