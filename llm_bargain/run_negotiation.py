@@ -47,7 +47,6 @@ def main(argv: list[str] | None = None):
   parser = argparse.ArgumentParser(description="Play negotiations between a Qwen3.5 seller and buyer in parallel.")
   parser.add_argument("--num-simulations", type=int, default=16, help="Number of negotiations to run at once")
   parser.add_argument("--max_rounds", type=int, default=10, help="Max rounds to let the negotiation go on for")
-  # Change. The status line that closes each observation can be turned off.
   parser.add_argument("--status-text", action=argparse.BooleanOptionalAction, default=True, help="Close each observation with a line that gives the turn number and says which offer is open")
   parser.add_argument("--item", type=int, default=10, help="Row of the combined AmazonHistoryPrice and CraigslistBargains dataset to negotiate over")
   parser.add_argument("--random_seed", type=int, default=42, help="Random seed")

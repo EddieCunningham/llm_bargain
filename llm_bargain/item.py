@@ -195,7 +195,6 @@ def get_item_dataset(
   if abs(train_fraction + validation_fraction + test_fraction - 1.0) > 1e-9:
     raise ValueError(f"The split fractions must sum to 1, but they sum to {train_fraction + validation_fraction + test_fraction}.")
 
-  # Change. The raw Amazon records go through the Amazon parser.
   amazon_items = [amazon_record_to_item(record) for record in load_amazon_items().to_dict("records")]
   craigslist_items = [craigslist_record_to_item(record) for record in load_craigslist_items().to_dict("records")]
   item_df = pd.DataFrame(
@@ -226,8 +225,6 @@ def main(argv: list[str] | None = None):
   index = args.index if args.index is not None else 0
   record = items.iloc[index].to_dict()
   listed_price = args.listed_price if args.listed_price is not None else _price_str_to_float(record["list_price"])
-  # Change. The raw Amazon record goes through the Amazon parser.
-  # item = record_to_item(record)
   item = amazon_record_to_item(record)
   print(f"[{index}] {item.name}")
 

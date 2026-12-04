@@ -77,8 +77,6 @@ def test_respond_to_offer_tool_supplies_the_calling_agent():
   sim = make_sim()
   sim.offer_log.append(engine.Offer(sim.seller, 1400.0, 0))
   tools = {tool.__name__: tool for tool in sim.get_tools_for(sim.buyer)}
-  # Change. The respond_to_offer tool takes the price of the offer it answers.
-  # tools["respond_to_offer"](response=False)
   tools["respond_to_offer"](response=False, price=1400.0)
   (event,) = sim.pop_event_batch()
   assert event.acting_agent is sim.buyer
@@ -108,8 +106,6 @@ def test_an_offer_takes_only_one_response():
 def test_a_rejected_offer_cannot_be_accepted_on_a_later_turn():
   # The seller rejects the buyer's 1000, the buyer only sends a message, and the seller then tries to accept the 1000.
   sim = make_sim(
-    # Change. The respond_to_offer tool takes the price of the offer it answers.
-    # seller_turns=[[("make_offer", {"price": 1400.0})], [("respond_to_offer", {"response": False})], [("respond_to_offer", {"response": True})]],
     seller_turns=[[("make_offer", {"price": 1400.0})], [("respond_to_offer", {"response": False, "price": 1000.0})], [("respond_to_offer", {"response": True, "price": 1000.0})]],
     buyer_turns=[[("make_offer", {"price": 1000.0})], [("send_message", {"content": "Are you sure?"})]],
   )
@@ -119,8 +115,6 @@ def test_a_rejected_offer_cannot_be_accepted_on_a_later_turn():
 
 def test_a_new_offer_after_a_rejection_can_be_accepted():
   sim = make_sim(
-    # Change. The respond_to_offer tool takes the price of the offer it answers.
-    # seller_turns=[[("make_offer", {"price": 1400.0})], [("respond_to_offer", {"response": False})], [("respond_to_offer", {"response": True})]],
     seller_turns=[[("make_offer", {"price": 1400.0})], [("respond_to_offer", {"response": False, "price": 1000.0})], [("respond_to_offer", {"response": True, "price": 1100.0})]],
     buyer_turns=[[("make_offer", {"price": 1000.0})], [("make_offer", {"price": 1100.0})]],
   )
@@ -140,8 +134,6 @@ def test_run_closes_a_deal_at_the_accepted_price():
   seller_turns = [
     [("make_offer", {"price": 1400.0})],
     [("send_message", {"content": "I can offer a discount."}), ("make_offer", {"price": 1150.0})],
-    # Change. The respond_to_offer tool takes the price of the offer it answers.
-    # [("respond_to_offer", {"response": True})],
     [("respond_to_offer", {"response": True, "price": 1050.0})],
   ]
   buyer_turns = [
@@ -160,10 +152,8 @@ def test_run_closes_a_deal_at_the_accepted_price():
   # The seller accepts on the fifth turn, as in round 5 of Table 10.
   assert summary.num_rounds == 5
   assert [o.timestamp for o in sim.offer_log] == [0, 1, 2, 3]
-  # The buyer sees the seller's opening turn, and the seller sees the buyer's counter.
-  # Change. Each observation closes with a status line, so the other party's actions are its opening lines.
-  # assert sim.buyer.observations[0] == "The seller offered $1,400.00."
-  # assert sim.seller.observations[1] == 'The buyer said: "Too high."\nThe buyer offered $950.00.'
+  # The buyer sees the seller's opening turn, and the seller sees the buyer's counter. Each observation
+  # closes with a status line, so the other party's actions are its opening lines.
   assert sim.buyer.observations[0].startswith("The seller offered $1,400.00.\n[")
   assert sim.seller.observations[1].startswith('The buyer said: "Too high."\nThe buyer offered $950.00.\n[')
 
@@ -276,8 +266,6 @@ def test_no_offer_or_accept_after_quitting_but_messages_still_send():
 
 def test_run_simulations_returns_each_summary_in_order():
   sims = [
-    # Change. The respond_to_offer tool takes the price of the offer it answers.
-    # make_sim(seller_turns=[[("make_offer", {"price": 1400.0})]], buyer_turns=[[("respond_to_offer", {"response": True})]]),
     make_sim(seller_turns=[[("make_offer", {"price": 1400.0})]], buyer_turns=[[("respond_to_offer", {"response": True, "price": 1400.0})]]),
     make_sim(seller_turns=[[("make_offer", {"price": 1300.0})]], buyer_turns=[[("quit_negotiation", {})]]),
   ]

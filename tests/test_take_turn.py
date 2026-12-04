@@ -71,14 +71,6 @@ def tool_call_names(message):
 ########################################################################################################
 
 
-# Change. A reply with no tool call no longer ends the turn. The reply stays in the history, the
-# model is told that it called no tool, and the turn goes on until the model waits.
-# def test_a_reply_with_no_tool_call_ends_the_turn(tokenizer):
-#   seller, model, simulator = setup(tokenizer, ["Let me think about it."])
-#   seller.take_turn("Would you take $1,000?", simulator.get_tools_for(seller))
-#   assert len(model.prompts) == 1
-#   assert seller.messages[-1]["role"] == "assistant"
-#   assert seller.messages[-1]["content"] == "Let me think about it."
 def test_a_reply_with_no_tool_call_stays_in_the_history_and_does_not_end_the_turn(tokenizer):
   seller, model, simulator = setup(tokenizer, ["Let me think about it.", call("wait_for_response")])
   seller.take_turn("Would you take $1,000?", simulator.get_tools_for(seller))
@@ -88,13 +80,6 @@ def test_a_reply_with_no_tool_call_stays_in_the_history_and_does_not_end_the_tur
   assert seller.messages[3]["role"] == "user"
 
 
-# Change. The turn lasts until the model waits, so the script ends with a wait_for_response, and
-# the respond_to_offer tool takes the price of the offer it answers.
-# def test_a_tool_error_is_retried_once_by_default(tokenizer):
-#   seller, model, simulator = setup(tokenizer, [call("respond_to_offer", response="true"), call("make_offer", price=1400)])
-#   seller.take_turn("A buyer is interested.", simulator.get_tools_for(seller))
-#   assert len(model.prompts) == 2
-#   assert queued_offers(simulator) == [1400]
 def test_a_tool_error_is_shown_to_the_model_and_the_turn_goes_on(tokenizer):
   completions = [call("respond_to_offer", response="true", price=1000), call("make_offer", price=1400), call("wait_for_response")]
   seller, model, simulator = setup(tokenizer, completions)
@@ -143,16 +128,6 @@ def test_max_generation_per_turn_counts_generate_calls(tokenizer):
   assert queued_offers(simulator) == []
 
 
-# Change. A call past the cap stays in the history with a result that says it was not run.
-# test_a_call_past_the_cap_is_not_run_and_the_model_is_told covers the cap.
-# def test_calls_past_the_cap_are_dropped_from_the_history(tokenizer):
-#   four_messages = "\n".join(call("send_message", content=f"Message {k}.") for k in range(4))
-#   seller, _, simulator = setup(tokenizer, [four_messages], max_tool_calls=3)
-#   seller.take_turn("A buyer is interested.", simulator.get_tools_for(seller))
-#   assert len(seller.messages[2]["tool_calls"]) == 3
-#   assert sum(m["role"] == "tool" for m in seller.messages) == 3
-
-
 def test_the_tool_call_cap_covers_the_whole_turn(tokenizer):
   first = call("make_offer", price=1400) + "\n" + call("send_message", content="Great laptop.") + "\n" + call("respond_to_offer", response="true")
   seller, model, simulator = setup(tokenizer, [first, call("make_offer", price=1300)], max_tool_calls=3)
@@ -174,8 +149,6 @@ def test_unknown_tools_and_bad_argument_names_become_errors(tokenizer):
 
 
 def test_an_agent_without_a_seed_lets_the_model_pick_its_randomness(tokenizer):
-  # Change. A turn lasts until the model waits, so each scripted turn is a single wait_for_response.
-  # seller, model, simulator = setup(tokenizer, ["Let me think.", "Still thinking."])
   seller, model, simulator = setup(tokenizer, [call("wait_for_response")]*2)
   seller.take_turn("Hello", simulator.get_tools_for(seller))
   seller.take_turn("Hello again", simulator.get_tools_for(seller))
@@ -184,8 +157,6 @@ def test_an_agent_without_a_seed_lets_the_model_pick_its_randomness(tokenizer):
 
 def test_a_seeded_agent_gives_each_generation_its_own_reproducible_seed(tokenizer):
   def seeds_for(agent_seed):
-    # Change. A turn lasts until the model waits, so each scripted turn is a single wait_for_response.
-    # seller, model, simulator = setup(tokenizer, ["One.", "Two.", "Three."], seed=agent_seed)
     seller, model, simulator = setup(tokenizer, [call("wait_for_response")]*3, seed=agent_seed)
     for observation in ["a", "b", "c"]:
       seller.take_turn(observation, simulator.get_tools_for(seller))

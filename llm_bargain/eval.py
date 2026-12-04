@@ -26,7 +26,7 @@ class EvaluationMetrics:
   dimension3: dict[str,float]
   dimension4: dict[str,float]
 
-# Change. An average over zero items is undefined, so it is nan in place of a ZeroDivisionError.
+# An average over zero items is undefined, so it is nan.
 def average(total: float, count: int) -> float:
   return total/count if count > 0 else float("nan")
 
