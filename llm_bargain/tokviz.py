@@ -246,7 +246,7 @@ def _tool_schema(tool):
     return _parsed_arguments(tool)
   if callable(tool):
     try:
-      from transformers.utils import get_json_schema
+      from transformers.utils.chat_template_utils import get_json_schema
     except ImportError:
       return repr(tool)
     return get_json_schema(tool)
@@ -324,7 +324,7 @@ def _find(value, text: str, lo: int, hi: int):
   return display, _escape_segments(display, lead, position)
 
 
-def _search(leaves: list[tuple[str, object]], text: str, card, skip=frozenset()) -> list[dict]:
+def _search(leaves: list[tuple[str, object]], text: str, card, skip: set[int] | frozenset[int] = frozenset()) -> list[dict]:
   """Run the two pass ordered search over leaves and return one field per leaf.
 
   The leaves whose indices are in skip are not searched for, and they get status "blank".

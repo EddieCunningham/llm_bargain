@@ -85,7 +85,7 @@ def compute_metrics(
       total_deals += 1
 
       #######################################################
-      # Compute concession rate
+      last_pt = 0.0
       for t, pt_seller in enumerate(summary.seller_offers):
         if t == 0:
           last_pt = pt_seller
@@ -114,6 +114,7 @@ def compute_metrics(
       #######################################################
 
       p = summary.deal_price
+      assert p is not None
       zopa = b - s
 
       buyer_utility = b - p
