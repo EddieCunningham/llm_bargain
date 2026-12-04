@@ -24,10 +24,13 @@ preemptions).
 Run it from a CPU job, in the environment that runs the project, since the vLLM jobs inherit that
 environment. sbatch reads the account from $SBATCH_ACCOUNT.
 
-uv run python -m llm_bargain.round_robin \
-  --model Qwen/Qwen3.5-0.8B=a16 \
-  --model Qwen/Qwen3.5-9B=a40 \
-  --n-parallel 32 --limit 16
+python -m llm_bargain.round_robin \
+  --partition gpu-preempt,gpu-preempt-highvram,gpu-highvram \
+  --model "Qwen/Qwen3.5-0.8B=a16|l4|a4000|l40s|a40|a100" \
+  --model "Qwen/Qwen3.5-2B=a16|l4|a4000|l40s|a40|a100" \
+  --model "Qwen/Qwen3.5-4B=l4|l40s|a40|a100" \
+  --model "Qwen/Qwen3.5-9B=l40s|a40|a100" \
+  --n-parallel 48 --metrics-seconds 120 --no-status-text
 
 To spread the round robin over several CPU jobs, start the servers once, then give each job the same
 command with --server for every model, its own --shard, and the same --n-shards.
@@ -353,7 +356,7 @@ if __name__ == "__main__":
   # Shuffle so that the settings running at any moment are spread over all pairings, and so every
   # server has work. Every shard shuffles with the same seed, so the shards split one shared order.
   order = np.random.default_rng(args.random_seed).permutation(len(settings))
-  settings = [settings[i] for i in order]
+  settings = [settings[int(i)] for i in order]
   settings = settings[args.shard::args.n_shards]
 
   def not_done():

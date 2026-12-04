@@ -122,7 +122,7 @@ def main(argv: list[str] | None = None):
   output_dir = args.output_dir or data_root() / "runs" / "negotiations" / pairing / f"item{args.item}_seed{args.random_seed}"
   output_dir.mkdir(parents=True, exist_ok=True)
 
-  def to_json(obj, indent=2) -> str:
+  def to_json(obj, indent: int | None = 2) -> str:
     # Enums are saved by name, and anything else json cannot encode is saved as its string.
     return json.dumps(obj, indent=indent, default=lambda o: o.name if isinstance(o, Enum) else str(o))
 

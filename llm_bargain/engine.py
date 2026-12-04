@@ -34,7 +34,7 @@ class ToolType(Enum):
   WAIT_FOR_RESPONSE = "wait_for_response"
 
 class ToolUsageError(Exception):
-  def __init__(self, message, tool_type: ToolType, data: Any):
+  def __init__(self, message, tool_type: ToolType | None, data: Any):
     super().__init__(message)
     self.tool_type = tool_type
     self.data = data
@@ -96,7 +96,7 @@ class SimulationSummary:
   seller_offers: list[float]
   buyer_offers: list[float]
 
-  deal_price: float
+  deal_price: float | None
 
   game_scenario: GameScenario
 
@@ -139,7 +139,7 @@ class NegotiationSimulator:
     # Whether each observation closes with the status line that status_text builds.
     self.use_status_text = use_status_text
     self.clock = 0
-    self.event_queue: List[Event] = []
+    self.event_queue: List[Tuple[int, int, Event]] = []
     self.all_events: List[Event] = []
 
     self.offer_log: list[Offer] = []

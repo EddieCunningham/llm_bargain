@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
 import numpy as np
 import pandas as pd
 from matplotlib.ticker import StrMethodFormatter
@@ -75,7 +76,7 @@ class ListedItem:
   lowest_price: float # Lowest price sold in the past
   highest_price: float # Highest price sold in the past
 
-  def display(self, image: Image.Image | None = None, show: bool = True, listed_price: float | None = None) -> plt.Figure:
+  def display(self, image: Image.Image | None = None, show: bool = True, listed_price: float | None = None) -> Figure:
     """Draw the photo above a price strip that shows the past price range.
 
     A listed_price, when given, is marked on the strip. The photo is downloaded from image_url unless
@@ -208,9 +209,9 @@ def get_item_dataset(
   n_validation = round(n_items*validation_fraction)
   split_of_rank = ["train"] * n_train + ["validation"] * n_validation + ["test"] * (n_items - n_train - n_validation)
   order = np.random.default_rng(random_seed).permutation(n_items)
-  split = [None] * n_items
+  split: list[str | None] = [None] * n_items
   for rank, row in enumerate(order):
-    split[row] = split_of_rank[rank]
+    split[int(row)] = split_of_rank[rank]
   item_df["split"] = split
   return item_df
 

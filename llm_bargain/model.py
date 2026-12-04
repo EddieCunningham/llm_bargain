@@ -13,7 +13,7 @@ from openai import OpenAI
 class AbstractChatModel(abc.ABC):
 
   @abc.abstractmethod
-  def apply_chat_template(self, messages: list[dict], tools: list[Callable]) -> str:
+  def apply_chat_template(self, messages: list[dict], tools: list[dict | Callable]) -> str:
     """
     Generate the context
     """
@@ -27,7 +27,7 @@ class AbstractChatModel(abc.ABC):
     raise NotImplementedError
 
   @abc.abstractmethod
-  def parse_response(self, context: str, response: str, tools: list[Callable]) -> dict:
+  def parse_response(self, context: str, response: str, tools: list[dict | Callable]) -> dict:
     """
     Generate the response messages
     """
@@ -82,7 +82,9 @@ class Qwen3p5ChatModel(AbstractChatModel):
     enable_thinking: bool=True,
   ):
     self.tokenizer = AutoTokenizer.from_pretrained(model_name)
-    self.model = AutoModelForCausalLM.from_pretrained(model_name, dtype=torch.bfloat16, device_map="cuda")
+    model = AutoModelForCausalLM.from_pretrained(model_name, dtype=torch.bfloat16, device_map="cuda")
+    assert isinstance(model, Qwen3_5ForCausalLM)
+    self.model = model
 
     self.model.generation_config.eos_token_id = [self.tokenizer.convert_tokens_to_ids(t) for t in Qwen3p5ChatModel.EOS_TOKENS]
     self.tokenizer.response_template = Qwen3p5ChatModel.QWEN_RESPONSE_TEMPLATE
@@ -90,17 +92,18 @@ class Qwen3p5ChatModel(AbstractChatModel):
     self.max_new_tokens = max_new_tokens
     self.enable_thinking = enable_thinking
 
-  def apply_chat_template(self, messages: list[dict], tools: list[Callable]) -> str:
+  def apply_chat_template(self, messages: list[dict], tools: list[dict | Callable]) -> str:
     """
     Generate the context
     """
-    context: str = self.tokenizer.apply_chat_template(
+    context = self.tokenizer.apply_chat_template(
       messages,
       tools=tools,
       add_generation_prompt=True,
       tokenize=False,
       enable_thinking=self.enable_thinking
     )
+    assert isinstance(context, str)
     return context
 
   def generate_from_context(self, context: str, seed: int | None = None) -> str:
@@ -120,8 +123,8 @@ class Qwen3p5ChatModel(AbstractChatModel):
     ).to(self.model.device)
     prompt_length = tokens["input_ids"].shape[1]
 
-    # Have the model complete the next part of the turn
-    completed_tokens = self.model.generate(
+    # Have the model complete the next part of the turn.
+    completed_tokens = self.model.generate(  # pyright: ignore[reportAttributeAccessIssue]
       **tokens,
       max_new_tokens=self.max_new_tokens,
       do_sample=True,
@@ -133,9 +136,10 @@ class Qwen3p5ChatModel(AbstractChatModel):
 
     # Extract the part that the model generated
     response = self.tokenizer.decode(response_tokens, skip_special_tokens=False)
+    assert isinstance(response, str)
     return response
 
-  def parse_response(self, context: str, response: str, tools: list[Callable]) -> dict:
+  def parse_response(self, context: str, response: str, tools: list[dict | Callable]) -> dict:
     """
     Generate the response messages
     """
@@ -145,6 +149,7 @@ class Qwen3p5ChatModel(AbstractChatModel):
     # the template to construct the new messages.  tools contains the information about
     # the types that the tool expects, so it lets parse_response cast them correctly.
     reply_message = self.tokenizer.parse_response(response, prefix=context, tools=tools)
+    assert isinstance(reply_message, dict)
 
     return reply_message
 
@@ -170,17 +175,18 @@ class VLLMQwen3p5ChatModel(AbstractChatModel):
     self.max_new_tokens = max_new_tokens
     self.enable_thinking = enable_thinking
 
-  def apply_chat_template(self, messages: list[dict], tools: list[Callable]) -> str:
+  def apply_chat_template(self, messages: list[dict], tools: list[dict | Callable]) -> str:
     """
     Generate the context
     """
-    context: str = self.tokenizer.apply_chat_template(
+    context = self.tokenizer.apply_chat_template(
       messages,
       tools=tools,
       add_generation_prompt=True,
       tokenize=False,
       enable_thinking=self.enable_thinking
     )
+    assert isinstance(context, str)
     return context
 
   def generate_from_context(self, context: str, seed: int | None = None) -> str:
@@ -202,9 +208,10 @@ class VLLMQwen3p5ChatModel(AbstractChatModel):
     )
     return completion.choices[0].text
 
-  def parse_response(self, context: str, response: str, tools: list[Callable]) -> dict:
+  def parse_response(self, context: str, response: str, tools: list[dict | Callable]) -> dict:
     """
     Generate the response messages
     """
     reply_message = self.tokenizer.parse_response(response, prefix=context, tools=tools)
+    assert isinstance(reply_message, dict)
     return reply_message
