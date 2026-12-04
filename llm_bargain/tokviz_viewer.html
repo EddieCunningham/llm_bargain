@@ -1,0 +1,657 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tokviz</title>
+<style>
+:root {
+  --bg: #f6f5f1; --panel: #ffffff; --fg: #1c1c1a; --fg-mut: #9b9990; --dim: #74726a; --line: #dedbd1;
+  --scaf: #7446b8; --scaf-mut: #b9a5dc;
+  --chip: #efede6; --chip-line: #d6d2c5; --spec: #e7dcf8; --spec-line: #c3aee6;
+  --sel: #ffd24a; --hov-line: #2f7fd6; --warn: #c0392b; --sup: #1c7a4c;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161614; --panel: #1e1e1b; --fg: #e9e7df; --fg-mut: #6d6b64; --dim: #9a978d; --line: #34332e;
+    --scaf: #b99af0; --scaf-mut: #5f4f85;
+    --chip: #2a2a26; --chip-line: #403f39; --spec: #3a2d57; --spec-line: #5f4a8c;
+    --sel: #b8860b; --hov-line: #6cb0ff; --warn: #ff7b6b; --sup: #5fd39a;
+  }
+}
+::highlight(tv-hover) { background-color: #cfe6ff; color: #1c1c1a; }
+::highlight(tv-weak) { background-color: #fff0b8; color: #1c1c1a; }
+::highlight(tv-strong) { background-color: #ffd24a; color: #1c1c1a; }
+@media (prefers-color-scheme: dark) {
+  ::highlight(tv-hover) { background-color: #1f4468; color: #ffffff; }
+  ::highlight(tv-weak) { background-color: #5a4a14; color: #ffffff; }
+  ::highlight(tv-strong) { background-color: #b8860b; color: #ffffff; }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); background: var(--bg); color: var(--fg); font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { background: var(--panel); border-bottom: 1px solid var(--line); padding: 6px 12px; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 24px; }
+.grow { flex: 1; }
+.brand { font-weight: 650; letter-spacing: 0.02em; }
+button, select { font: inherit; color: inherit; background: var(--chip); border: 1px solid var(--chip-line); border-radius: 5px; padding: 1px 8px; }
+button:disabled { opacity: 0.4; }
+select { max-width: 28ch; }
+#stats, .status { color: var(--dim); font-variant-numeric: tabular-nums; }
+.status { font-size: 12px; }
+#hovinfo { font-family: var(--mono); font-size: 11.5px; }
+.jump { color: var(--warn); border-color: var(--warn); background: transparent; cursor: pointer; }
+label { color: var(--dim); display: inline-flex; align-items: center; gap: 4px; user-select: none; }
+#banner { display: none; padding: 8px 12px; background: var(--warn); color: #fff; }
+
+main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 1fr); min-height: 0; }
+.col { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--line); }
+.col:last-child { border-right: 0; }
+.col h2 { margin: 0; padding: 5px 12px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim); border-bottom: 1px solid var(--line); background: var(--panel); display: flex; gap: 12px; align-items: baseline; }
+.col h2 small { font-weight: 400; text-transform: none; letter-spacing: 0; }
+.col h2 .k-scaf { color: var(--scaf); }
+.col h2 .k-mut { color: var(--fg-mut); }
+.pane { flex: 1; overflow: auto; padding: 10px 12px 40vh; min-height: 0; }
+@media (max-width: 760px) {
+  main { grid-template-columns: minmax(0, 1fr); grid-auto-rows: 70vh; overflow: auto; }
+  .col { border-right: 0; border-bottom: 1px solid var(--line); }
+}
+
+/* Text runs. A newline keeps its character in the page, and the mark before it is drawn by CSS. */
+.mono, #str, .v, .chip { font-family: var(--mono); font-size: 12px; }
+#str, .v { white-space: pre-wrap; overflow-wrap: anywhere; }
+.nl::before { content: "\21B5"; color: var(--dim); opacity: 0.55; }
+body.esc .nl::before { content: "\\n"; opacity: 0.8; }
+body.esc .nlc { display: inline-block; width: 0; overflow: hidden; white-space: nowrap; vertical-align: bottom; }
+.scaf { color: var(--scaf); }
+.mut { color: var(--fg-mut); }
+.scaf.mut { color: var(--scaf-mut); }
+.mm { text-decoration: underline wavy var(--warn); }
+.nl.mm::before { color: var(--warn); opacity: 1; font-weight: 700; }
+.mmark::before { content: "\26A0"; color: var(--warn); }
+.supmark::before { content: "\25B8  supervised from token " attr(data-n); font: 600 10px system-ui, sans-serif; color: var(--sup); border: 1px solid var(--sup); border-radius: 3px; padding: 0 4px; margin: 0 3px; white-space: nowrap; }
+
+/* Message cards. */
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; margin-bottom: 10px; }
+.card-h { display: flex; gap: 8px; align-items: baseline; padding: 4px 9px; border-bottom: 1px solid var(--line); }
+.card-h .idx { color: var(--dim); font-variant-numeric: tabular-nums; }
+.card-h .v { font-weight: 650; }
+.f { padding: 4px 9px; border-bottom: 1px dashed var(--line); }
+.f:last-child { border-bottom: 0; }
+.f.inline { display: flex; gap: 10px; align-items: baseline; }
+.k { color: var(--dim); font-size: 11px; white-space: nowrap; }
+.tag { font-size: 10px; color: var(--warn); border: 1px solid var(--warn); border-radius: 3px; padding: 0 4px; margin-left: 6px; }
+.f:not(.inline) .v { display: block; margin-top: 2px; }
+.st-unmatched .v, .st-blank .v { color: var(--fg-mut); }
+.v:empty::before { content: "\2205"; color: var(--fg-mut); }
+
+/* Token chips. */
+#tok { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 3px 2px; }
+.chip { display: inline-flex; flex-direction: column; align-items: center; min-width: 1.6ch; padding: 1px 3px; background: var(--chip); border: 1px solid var(--chip-line); border-radius: 4px; cursor: pointer; }
+.chip .p { white-space: pre; }
+.chip .id { font-size: 9px; line-height: 1.2; color: var(--dim); user-select: none; -webkit-user-select: none; }
+body.noids .chip .id { display: none; }
+.chip.spec { background: var(--spec); border-color: var(--spec-line); }
+.chip.mut { background: transparent; border-style: dashed; color: var(--dim); }
+.chip.mut.spec { border-color: var(--spec-line); color: var(--scaf); }
+.chip.warn, .chip.tokmm { border: 1px solid var(--warn); }
+.chip.warn .id::after, .chip.tokmm .id::after { content: " \26A0"; color: var(--warn); }
+.chip.sel { background: var(--sel); border-style: solid; color: #1c1c1a; }
+.chip.sel .id { color: #1c1c1a; }
+.chip.hov { outline: 2px solid var(--hov-line); outline-offset: 0; }
+.tokmark { flex-basis: 100%; font: 600 10px system-ui, sans-serif; color: var(--sup); border-top: 1px solid var(--sup); margin-top: 6px; padding-top: 2px; user-select: none; -webkit-user-select: none; }
+</style>
+</head>
+<body>
+<header>
+  <div id="banner">This page needs the CSS Custom Highlight API. Open it in a current Chrome, Safari, or Firefox.</div>
+  <div class="row">
+    <span class="brand">tokviz</span>
+    <button id="prev" title="Previous example ( [ )">&lsaquo;</button>
+    <select id="pick" title="Example"></select>
+    <button id="next" title="Next example ( ] )">&rsaquo;</button>
+    <span id="stats"></span>
+    <span id="warns"></span>
+    <span class="grow"></span>
+    <label><input type="checkbox" id="ids" checked> ids</label>
+    <label><input type="checkbox" id="esc"> escape whitespace</label>
+  </div>
+  <div class="row status">
+    <span id="selinfo"></span>
+    <span class="grow"></span>
+    <span id="hovinfo"></span>
+  </div>
+</header>
+<main>
+  <section class="col"><h2>messages</h2><div class="pane" id="msg" data-col="msg"></div></section>
+  <section class="col"><h2>string <small><span class="k-scaf">template text</span></small><small id="mutkey" class="k-mut">not supervised</small></h2><div class="pane" id="str" data-col="str"></div></section>
+  <section class="col"><h2>tokens</h2><div class="pane" id="tok" data-col="tok"></div></section>
+</main>
+<script id="tokviz-data" type="application/json">__TOKVIZ_DATA__</script>
+<script>
+"use strict";
+const EXAMPLES = JSON.parse(document.getElementById("tokviz-data").textContent).examples;
+const $ = id => document.getElementById(id);
+const PANES = {msg: $("msg"), str: $("str"), tok: $("tok")};
+const HINT = "Select text in any column, or click a token. Escape clears the highlight.";
+const HAS_HL = !!(window.CSS && CSS.highlights && window.Highlight);
+const HL = {};
+if (HAS_HL) {
+  for (const [name, priority] of [["hover", 0], ["weak", 1], ["strong", 2]]) {
+    HL[name] = new Highlight();
+    HL[name].priority = priority;
+    CSS.highlights.set("tv-" + name, HL[name]);
+  }
+} else {
+  $("banner").style.display = "block";
+}
+
+let current = 0;
+// State of the example on screen. ex holds the data, with every offset in UTF-16 units.
+let S = null;
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+// First index in [0, n) where the monotone predicate holds, or n.
+function lowerBound(n, pred) {
+  let lo = 0, hi = n;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (pred(mid)) hi = mid; else lo = mid + 1;
+  }
+  return lo;
+}
+
+// Python offsets count code points and the DOM counts UTF-16 units. The map converts the former
+// to the latter, and it is null when the string has no character outside the basic plane.
+function unitMap(str) {
+  let astral = false;
+  for (let i = 0; i < str.length && !astral; i++) {
+    const c = str.charCodeAt(i);
+    astral = c >= 0xD800 && c <= 0xDBFF;
+  }
+  if (!astral) return null;
+  const map = [0];
+  let units = 0;
+  for (const ch of str) { units += ch.length; map.push(units); }
+  return map;
+}
+
+function prepare(raw) {
+  const tmap = unitMap(raw.text);
+  const t = i => tmap ? tmap[i] : i;
+  const fields = raw.fields.map(f => {
+    const vmap = unitMap(f.value);
+    const v = i => vmap ? vmap[i] : i;
+    return {...f, segs: f.segs.map(([v0, v1, t0, t1]) => [v(v0), v(v1), t(t0), t(t1)])};
+  });
+  return {
+    ...raw, fields, tmap,
+    starts: raw.starts.map(t), ends: raw.ends.map(t),
+    mismatches: raw.mismatches.map(m => ({...m, start: t(m.start), end: t(m.end)})),
+  };
+}
+
+// The code point index that Python uses for a UTF-16 offset of the string.
+function pyIndex(u) {
+  const map = S.ex.tmap;
+  return map ? lowerBound(map.length, i => map[i] >= u) : u;
+}
+
+// Append str to parent as text runs and record each run as {s, e, n}, with offsets from base.
+function addText(parent, runs, str, base, cls, title) {
+  let i = 0;
+  while (i < str.length) {
+    let j = str.indexOf("\n", i);
+    if (j === -1) j = str.length;
+    if (j > i) {
+      const span = el("span", "r" + cls, str.slice(i, j));
+      if (title) span.title = title;
+      parent.appendChild(span);
+      runs.push({s: base + i, e: base + j, n: span.firstChild});
+    }
+    if (j < str.length) {
+      const nl = el("span", "nl" + cls);
+      const inner = el("span", "nlc", "\n");
+      if (title) nl.title = title;
+      nl.appendChild(inner);
+      parent.appendChild(nl);
+      runs.push({s: base + j, e: base + j + 1, n: inner.firstChild});
+      j += 1;
+    }
+    i = j;
+  }
+}
+
+function mismatchTitle(m) {
+  if (m.decoded === "") return "No token covers this text.";
+  return "The tokens decode to " + JSON.stringify(m.decoded) + " here.";
+}
+
+function buildString(ex) {
+  const pane = PANES.str;
+  const n = ex.text.length;
+  const cov = new Uint8Array(n), sup = new Uint8Array(n), mm = new Int32Array(n);
+  for (const f of ex.fields) for (const seg of f.segs) cov.fill(1, seg[2], seg[3]);
+  if (ex.labels) {
+    ex.labels.forEach((label, k) => { if (label !== -100) sup.fill(1, ex.starts[k], ex.ends[k]); });
+  } else {
+    sup.fill(1);
+  }
+  const marks = new Map();
+  const mark = (pos, node) => { if (!marks.has(pos)) marks.set(pos, []); marks.get(pos).push(node); };
+  ex.mismatches.forEach((m, i) => {
+    if (m.end > m.start) { mm.fill(i + 1, m.start, m.end); return; }
+    const node = el("span", "mmark");
+    node.title = "The tokens decode to " + JSON.stringify(m.decoded) + " here, and the string has nothing.";
+    mark(m.start, node);
+  });
+  for (const k of S.supStarts) {
+    const node = el("span", "supmark");
+    node.dataset.n = k;
+    mark(ex.starts[k], node);
+  }
+  const runs = [];
+  const flush = pos => { for (const node of marks.get(pos) || []) pane.appendChild(node); };
+  let a = 0;
+  while (a < n) {
+    flush(a);
+    let b = a + 1;
+    while (b < n && cov[b] === cov[a] && sup[b] === sup[a] && mm[b] === mm[a] && !marks.has(b)) b++;
+    const cls = (cov[a] ? "" : " scaf") + (sup[a] ? "" : " mut") + (mm[a] ? " mm" : "");
+    addText(pane, runs, ex.text.slice(a, b), a, cls, mm[a] ? mismatchTitle(ex.mismatches[mm[a] - 1]) : "");
+    a = b;
+  }
+  flush(n);
+  S.strRuns = runs;
+}
+
+function buildMessages(ex) {
+  const pane = PANES.msg;
+  const cardEls = ex.cards.map(card => {
+    const node = el("div", "card");
+    const head = el("div", "card-h");
+    head.appendChild(el("span", "idx", card.title));
+    node.appendChild(head);
+    pane.appendChild(node);
+    return {node, head, kind: card.kind};
+  });
+  S.fields = ex.fields.map(f => {
+    const card = cardEls[f.card];
+    const value = el("span", "v");
+    const runs = [];
+    addText(value, runs, f.value, 0, "", "");
+    if (f.path === "role" && card.kind === "message") {
+      card.head.appendChild(value);
+    } else {
+      const short = f.path.length + f.value.length <= 60 && !f.value.includes("\n");
+      const row = el("div", "f st-" + f.status + (short ? " inline" : ""));
+      const key = el("span", "k", f.path);
+      if (f.status === "unmatched") key.appendChild(el("span", "tag", "unmatched"));
+      row.appendChild(key);
+      row.appendChild(value);
+      card.node.appendChild(row);
+    }
+    return {...f, v: value, runs, len: f.value.length, label: (card.kind === "tools" ? "tools " : "message " + ex.cards[f.card].title + " ") + f.path};
+  });
+}
+
+function visible(piece) {
+  if (piece === "") return "∅";
+  return piece.replace(/ /g, "␣").replace(/\n/g, "↵").replace(/\t/g, "⇥").replace(/\r/g, "␍");
+}
+
+function buildTokens(ex) {
+  const pane = PANES.tok;
+  const special = new Set(ex.special);
+  const bad = new Set();
+  for (const m of ex.mismatches) for (let k = m.tok_start; k < m.tok_end; k++) bad.add(k);
+  const supStart = new Set(S.supStarts);
+  S.chips = ex.ids.map((id, k) => {
+    if (supStart.has(k)) pane.appendChild(el("div", "tokmark", "supervised from token " + k));
+    const label = ex.labels ? ex.labels[k] : null;
+    const chip = el("span", "chip");
+    if (special.has(k)) chip.classList.add("spec");
+    if (label === -100) chip.classList.add("mut");
+    if (label !== null && label !== -100 && label !== id) chip.classList.add("warn");
+    if (bad.has(k)) chip.classList.add("tokmm");
+    chip.dataset.k = k;
+    const piece = el("span", "p", visible(ex.pieces[k]));
+    chip.appendChild(piece);
+    chip.appendChild(el("span", "id", String(id)));
+    pane.appendChild(chip);
+    return {el: chip, p: piece, n: piece.firstChild};
+  });
+}
+
+function tokenInfo(k) {
+  const ex = S.ex;
+  let info = "token " + k + "  id " + ex.ids[k] + "  vocab " + JSON.stringify(ex.vocab[k]);
+  if (ex.labels) info += "  label " + ex.labels[k];
+  info += "  chars " + pyIndex(ex.starts[k]) + " to " + pyIndex(ex.ends[k]);
+  if (ex.labels && ex.labels[k] !== -100 && ex.labels[k] !== ex.ids[k]) info += "  the label differs from the id";
+  return info;
+}
+
+function render(index) {
+  current = index;
+  clearHighlights();
+  for (const pane of Object.values(PANES)) { pane.textContent = ""; pane.scrollTop = 0; }
+  const ex = prepare(EXAMPLES[index]);
+  const supStarts = [];
+  if (ex.labels) {
+    ex.labels.forEach((label, k) => { if (k > 0 && label !== -100 && ex.labels[k - 1] === -100) supStarts.push(k); });
+  }
+  S = {ex, supStarts, selChips: [], hovChip: null, anchorTok: null};
+  buildMessages(ex);
+  buildString(ex);
+  buildTokens(ex);
+
+  const name = ex.name || "example " + (index + 1);
+  document.title = name + " | tokviz";
+  $("pick").value = String(index);
+  $("prev").disabled = index === 0;
+  $("next").disabled = index === EXAMPLES.length - 1;
+  let stats = (index + 1) + " of " + EXAMPLES.length + ",  " + ex.ids.length + " tokens";
+  if (ex.labels) {
+    const supervised = ex.labels.filter(label => label !== -100).length;
+    stats += ", " + supervised + " supervised";
+    const first = ex.labels.findIndex(label => label !== -100);
+    if (first > 0) stats += ", supervision starts at token " + first;
+  }
+  $("stats").textContent = stats;
+  $("mutkey").style.display = ex.labels ? "" : "none";
+
+  const warns = $("warns");
+  warns.textContent = "";
+  const jump = (count, one, many, pane, selector) => {
+    if (!count) return;
+    const button = el("button", "jump", count + " " + (count === 1 ? one : many));
+    button.onclick = () => { const target = pane.querySelector(selector); if (target) reveal(pane, target, true); };
+    warns.appendChild(button);
+  };
+  jump(ex.mismatches.length, "mismatch between tokens and string", "mismatches between tokens and string", PANES.str, ".mm, .mmark");
+  jump(ex.fields.filter(f => f.status === "unmatched").length, "unmatched field", "unmatched fields", PANES.msg, ".st-unmatched");
+  const badLabels = ex.labels ? ex.labels.filter((label, k) => label !== -100 && label !== ex.ids[k]).length : 0;
+  jump(badLabels, "label differs from its id", "labels differ from their ids", PANES.tok, ".chip.warn");
+  $("selinfo").textContent = HINT;
+  $("hovinfo").textContent = "";
+}
+
+// ---------------------------------------------------------------- selection
+
+const probe = document.createRange();
+// Where the point lies relative to the text node of a run. -1 is before, 0 is inside, 1 is after.
+function side(run, node, offset) {
+  probe.selectNodeContents(run.n);
+  return probe.comparePoint(node, offset);
+}
+
+// Offset of a DOM point in the coordinates of runs. A point outside every run snaps forward.
+function pointToOffset(runs, node, offset, total) {
+  const i = lowerBound(runs.length, i => side(runs[i], node, offset) <= 0);
+  if (i === runs.length) return total;
+  const run = runs[i];
+  if (node === run.n) return run.s + Math.min(offset, run.e - run.s);
+  return run.s;
+}
+
+function tokenRangeOf(range) {
+  const chips = S.chips;
+  const at = (node, offset) => lowerBound(chips.length, i => side(chips[i], node, offset) <= 0);
+  let i = at(range.startContainer, range.startOffset);
+  if (i < chips.length && range.startContainer === chips[i].n && range.startOffset >= chips[i].n.length) i += 1;
+  let j = at(range.endContainer, range.endOffset);
+  if (j < chips.length && range.endContainer === chips[j].n && range.endOffset > 0) j += 1;
+  return [i, j];
+}
+
+function makeRange(runs, a, b) {
+  const i = lowerBound(runs.length, i => runs[i].e > a);
+  const j = lowerBound(runs.length, i => runs[i].e >= b);
+  if (i >= runs.length || j >= runs.length) return null;
+  const range = document.createRange();
+  range.setStart(runs[i].n, Math.max(0, a - runs[i].s));
+  range.setEnd(runs[j].n, Math.min(runs[j].n.length, b - runs[j].s));
+  return range;
+}
+
+// A segment of equal lengths maps character for character. Any other segment maps as a unit.
+function mapSegs(segs, a, b, fromValue) {
+  const out = [];
+  for (const [v0, v1, t0, t1] of segs) {
+    const [f0, f1, g0, g1] = fromValue ? [v0, v1, t0, t1] : [t0, t1, v0, v1];
+    const lo = Math.max(a, f0), hi = Math.min(b, f1);
+    if (lo >= hi) continue;
+    out.push(f1 - f0 === g1 - g0 ? [g0 + lo - f0, g0 + hi - f0] : [g0, g1]);
+  }
+  return out;
+}
+
+function merge(ranges) {
+  const sorted = ranges.filter(([a, b]) => a < b).sort((x, y) => x[0] - y[0]);
+  const out = [];
+  for (const [a, b] of sorted) {
+    if (out.length && a <= out[out.length - 1][1]) out[out.length - 1][1] = Math.max(out[out.length - 1][1], b);
+    else out.push([a, b]);
+  }
+  return out;
+}
+
+// The parts of the merged ranges xs that lie outside the merged ranges es.
+function subtract(xs, es) {
+  const out = [];
+  for (const [a, b] of xs) {
+    let lo = a;
+    for (const [c, d] of es) {
+      if (d <= lo || c >= b) continue;
+      if (c > lo) out.push([lo, c]);
+      lo = Math.max(lo, d);
+    }
+    if (lo < b) out.push([lo, b]);
+  }
+  return out;
+}
+
+function tokensIn(a, b) {
+  const {starts, ends} = S.ex;
+  return [lowerBound(ends.length, k => ends[k] > a), lowerBound(starts.length, k => starts[k] >= b)];
+}
+
+function clearHighlights() {
+  if (HAS_HL) for (const h of Object.values(HL)) h.clear();
+  if (!S) return;
+  for (const chip of S.selChips) chip.el.classList.remove("sel");
+  S.selChips = [];
+  if (S.hovChip) { S.hovChip.el.classList.remove("hov"); S.hovChip = null; }
+}
+
+// Scroll the pane so that target sits in its top third, unless the start of target already shows.
+function reveal(pane, target, force) {
+  const p = pane.getBoundingClientRect(), t = target.getBoundingClientRect();
+  if (!force && t.top >= p.top && t.top <= p.bottom - 24) return;
+  pane.scrollTop += t.top - p.top - p.height / 3;
+}
+
+// Paint text ranges of the string into a highlight, in the string column and the message column.
+// Returns the first range painted in each of the two columns.
+function paint(highlight, ranges) {
+  const first = {str: null, msg: null};
+  for (const [a, b] of ranges) {
+    const range = makeRange(S.strRuns, a, b);
+    if (!range) continue;
+    highlight.add(range);
+    first.str = first.str || range;
+  }
+  for (const f of S.fields) {
+    for (const [a, b] of ranges) {
+      for (const [v0, v1] of mapSegs(f.segs, a, b, false)) {
+        const range = makeRange(f.runs, v0, v1);
+        if (!range) continue;
+        highlight.add(range);
+        first.msg = first.msg || range;
+      }
+    }
+  }
+  return first;
+}
+
+function applySelection(source, exact, tokenRanges) {
+  const ex = S.ex;
+  if (HAS_HL) { HL.strong.clear(); HL.weak.clear(); }
+  for (const chip of S.selChips) chip.el.classList.remove("sel");
+  S.selChips = [];
+  exact = merge(exact);
+  if (!tokenRanges) tokenRanges = exact.map(([a, b]) => tokensIn(a, b));
+  tokenRanges = tokenRanges.filter(([i, j]) => i < j);
+  for (const [i, j] of tokenRanges) {
+    for (let k = i; k < j; k++) { S.chips[k].el.classList.add("sel"); S.selChips.push(S.chips[k]); }
+  }
+  const covered = merge(tokenRanges.map(([i, j]) => [ex.starts[i], ex.ends[j - 1]]));
+  let first = {str: null, msg: null};
+  if (HAS_HL) {
+    const weakFirst = paint(HL.weak, subtract(covered, exact));
+    first = paint(HL.strong, exact);
+    first.str = first.str || weakFirst.str;
+    first.msg = first.msg || weakFirst.msg;
+  }
+  if (source !== "str" && first.str) reveal(PANES.str, first.str);
+  if (source !== "msg" && first.msg) reveal(PANES.msg, first.msg);
+  if (source !== "tok" && S.selChips.length) reveal(PANES.tok, S.selChips[0].el);
+
+  const parts = [];
+  if (exact.length) parts.push("chars " + pyIndex(exact[0][0]) + " to " + pyIndex(exact[exact.length - 1][1]));
+  if (tokenRanges.length) {
+    const lo = tokenRanges[0][0], hi = tokenRanges[tokenRanges.length - 1][1] - 1;
+    parts.push(lo === hi ? "token " + lo : "tokens " + lo + " to " + hi);
+  }
+  const touched = S.fields.filter(f => exact.some(([a, b]) => mapSegs(f.segs, a, b, false).length));
+  if (touched.length) {
+    parts.push(touched.slice(0, 2).map(f => f.label).join(" and ") + (touched.length > 2 ? " and " + (touched.length - 2) + " more" : ""));
+  } else if (exact.length) {
+    parts.push("template text");
+  }
+  $("selinfo").textContent = parts.length ? parts.join(",  ") : "This selection links to nothing in the string.";
+}
+
+function onSelection() {
+  const sel = document.getSelection();
+  if (!S || !sel || sel.rangeCount === 0 || sel.isCollapsed) return;
+  const anchor = sel.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement);
+  const pane = anchor && anchor.closest("[data-col]");
+  if (!pane) return;
+  const range = sel.getRangeAt(0);
+  const source = pane.dataset.col;
+  if (source === "str") {
+    const n = S.ex.text.length;
+    const a = pointToOffset(S.strRuns, range.startContainer, range.startOffset, n);
+    const b = pointToOffset(S.strRuns, range.endContainer, range.endOffset, n);
+    applySelection(source, [[a, b]], null);
+  } else if (source === "msg") {
+    const exact = [];
+    for (const f of S.fields) {
+      if (!f.segs.length || !range.intersectsNode(f.v)) continue;
+      const a = pointToOffset(f.runs, range.startContainer, range.startOffset, f.len);
+      const b = pointToOffset(f.runs, range.endContainer, range.endOffset, f.len);
+      if (a < b) exact.push(...mapSegs(f.segs, a, b, true));
+    }
+    applySelection(source, exact, null);
+  } else {
+    const [i, j] = tokenRangeOf(range);
+    if (i >= j) return;
+    applySelection(source, [[S.ex.starts[i], S.ex.ends[j - 1]]], [[i, j]]);
+  }
+}
+
+let queued = false;
+document.addEventListener("selectionchange", () => {
+  if (queued) return;
+  queued = true;
+  requestAnimationFrame(() => { queued = false; onSelection(); });
+});
+
+// A click on a chip selects that token. A shift click selects the tokens from the last clicked chip.
+PANES.tok.addEventListener("click", event => {
+  const chip = event.target.closest(".chip");
+  if (!chip) return;
+  const k = Number(chip.dataset.k);
+  const sel = document.getSelection();
+  if (event.shiftKey && S.anchorTok !== null) {
+    const lo = S.chips[Math.min(k, S.anchorTok)], hi = S.chips[Math.max(k, S.anchorTok)];
+    sel.setBaseAndExtent(lo.p, 0, hi.p, hi.p.childNodes.length);
+    return;
+  }
+  if (!sel.isCollapsed) return;
+  S.anchorTok = k;
+  sel.selectAllChildren(S.chips[k].p);
+});
+
+PANES.tok.addEventListener("mouseover", event => {
+  const chip = event.target.closest(".chip");
+  if (S.hovChip && (!chip || S.hovChip.el !== chip)) { S.hovChip.el.classList.remove("hov"); S.hovChip = null; }
+  if (HAS_HL) HL.hover.clear();
+  if (!chip) { $("hovinfo").textContent = ""; return; }
+  const k = Number(chip.dataset.k);
+  S.hovChip = S.chips[k];
+  chip.classList.add("hov");
+  $("hovinfo").textContent = tokenInfo(k);
+  if (HAS_HL) paint(HL.hover, merge([[S.ex.starts[k], S.ex.ends[k]]]));
+});
+PANES.tok.addEventListener("mouseleave", () => {
+  if (S.hovChip) { S.hovChip.el.classList.remove("hov"); S.hovChip = null; }
+  if (HAS_HL) HL.hover.clear();
+  $("hovinfo").textContent = "";
+});
+
+// ---------------------------------------------------------------- controls
+
+function remember(key, value) { try { localStorage.setItem("tokviz." + key, value ? "1" : "0"); } catch (error) {} }
+function recall(key, fallback) {
+  try { const value = localStorage.getItem("tokviz." + key); return value === null ? fallback : value === "1"; } catch (error) { return fallback; }
+}
+function bindToggle(id, cls, invert, fallback) {
+  const box = $(id);
+  box.checked = recall(id, fallback);
+  const apply = () => document.body.classList.toggle(cls, invert ? !box.checked : box.checked);
+  box.addEventListener("change", () => { apply(); remember(id, box.checked); });
+  apply();
+}
+bindToggle("ids", "noids", true, true);
+bindToggle("esc", "esc", false, false);
+
+function step(delta) {
+  const next = current + delta;
+  if (next >= 0 && next < EXAMPLES.length) render(next);
+}
+$("prev").onclick = () => step(-1);
+$("next").onclick = () => step(1);
+$("pick").onchange = event => render(Number(event.target.value));
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") {
+    clearHighlights();
+    document.getSelection().removeAllRanges();
+    $("selinfo").textContent = HINT;
+  } else if (event.key === "[" || (event.altKey && event.key === "ArrowLeft")) {
+    event.preventDefault();
+    step(-1);
+  } else if (event.key === "]" || (event.altKey && event.key === "ArrowRight")) {
+    event.preventDefault();
+    step(1);
+  }
+});
+
+EXAMPLES.forEach((example, index) => {
+  const option = el("option", "", example.name || "example " + (index + 1));
+  option.value = String(index);
+  $("pick").appendChild(option);
+});
+if (EXAMPLES.length) render(0);
+</script>
+</body>
+</html>
