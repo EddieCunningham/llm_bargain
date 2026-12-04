@@ -4,6 +4,8 @@ Events are created through the simulator's own tool methods and then popped, so 
 all_events the same way they do during run.
 """
 
+from enum import Enum
+
 from llm_bargain.item import ListedItem
 from llm_bargain.agent import Agent
 from llm_bargain.engine import Event, NegotiationSimulator, ToolType
@@ -49,14 +51,15 @@ def test_events_read_in_order_grouped_by_timestamp():
   )
 
 
-def test_wait_for_time_period_and_unknown_tools_still_read():
+def test_an_event_without_its_own_wording_still_reads():
+  # Every tool type in the engine has its own wording, so a stand-in type plays a tool added later.
+  class FutureToolType(Enum):
+    CHECK_LISTING = "check_listing"
+
   simulator, buyer, seller = make_simulator()
-  simulator.wait_for_time_period(buyer, 5)
-  pop_all(simulator)
-  simulator.all_events.append(Event(seller, 3, ToolType.SEARCH_PRICE, {"agent": seller, "query": "laptop"}))
+  simulator.all_events.append(Event(seller, 3, FutureToolType.CHECK_LISTING, {"agent": seller, "query": "laptop"}))
   text = simulator.read_events()
-  assert "=== t=0 ===\nbuyer waited for 5 time steps" in text
-  assert "=== t=3 ===\nseller called search_price(query='laptop')" in text
+  assert "=== t=3 ===\nseller called check_listing(query='laptop')" in text
 
 
 def test_no_events_and_saving_to_a_file(tmp_path):

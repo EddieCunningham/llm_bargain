@@ -15,7 +15,7 @@ class Agent:
     model: AbstractChatModel,
     system_prompt: str,
     max_tool_calls: int = 3,
-    max_generation_per_turn: int = 2,
+    max_generation_per_turn: int = 5,
     seed: int | None = None,
   ):
     self.agent_name = agent_name
@@ -92,7 +92,9 @@ class Agent:
     tool_usage_error = True # Default to true to enter while loop
     num_generations = 0
     n_tool_calls = 0
-    while tool_usage_error and num_generations < self.max_generation_per_turn and n_tool_calls < self.max_tool_calls:
+
+    turn_over = False
+    while (tool_usage_error or not turn_over) and num_generations < self.max_generation_per_turn and n_tool_calls < self.max_tool_calls:
       num_generations += 1
 
       # Apply the chat template to get the string the model consumes
@@ -114,11 +116,13 @@ class Agent:
       tool_usage_error = False
       tool_messages = []
       for tc in tool_calls:
-        if n_tool_calls >= self.max_tool_calls:
-          break
 
         name = tc["function"]["name"]
         kwargs = tc["function"]["arguments"]
+
+        if n_tool_calls >= self.max_tool_calls and name != "wait_for_response":
+          tool_messages.append({"role": "tool", "content": f"Tool usage error: This call was not run.  A turn allows {self.max_tool_calls} tool calls besides wait_for_response."})
+          continue
 
         try:
           if name not in name_to_tool:
@@ -127,8 +131,12 @@ class Agent:
           # Actually call the tool itself
           tool_output = name_to_tool[name](**kwargs)
 
+          # Mark the end of the turn
+          if name in ("wait_for_response", "quit_negotiation") or (name == "respond_to_offer" and kwargs.get("response") is True):
+            turn_over = True
+
         except (ToolUsageError, TypeError) as e:
-          tool_output = f"Tool usage error: {e}"
+          tool_output = f"Tool usage error: {e}".replace(getattr(name_to_tool.get(name), "__qualname__", name), name)
           self.tool_errors.append(e)
           tool_usage_error = True
 
@@ -138,11 +146,23 @@ class Agent:
 
         tool_messages.append({"role": "tool", "content": tool_output})
 
-        n_tool_calls += 1
+        # Wait for response doesn't take a turn
+        if name != "wait_for_response":
+          n_tool_calls += 1
 
       # In case we don't run all of the tool calls, only keep the ones that were run
       if len(tool_calls) > 0:
         reply_message["tool_calls"] = tool_calls[:len(tool_messages)]
 
-      # Concat the new messages to the message list.  The loop generates again only after a tool usage error.
+      # When the agent doesn't call a tool, tell it to end its turn.  This counts as a tool error.
+      if len(tool_calls) == 0 and not turn_over:
+        self.tool_errors.append(ToolUsageError("The reply called no tool", None, {}))
+        tool_usage_error = True
+        tool_messages.append({
+                                "role": "user",
+                                "content": "Your reply called no tool, so the other party saw nothing. Call wait_for_response to end your turn."
+                              }
+                            )
+
+      # Concat the new messages to the message list.  The loop generates again after a tool usage error and while the turn is not over.
       self.messages = self.messages + [reply_message] + tool_messages

@@ -224,7 +224,7 @@ def run_negotiation_in_worker(argv, log_path) -> int:
       return 1
 
 
-def run_setting(setting, model_to_url, n_simulations, max_rounds, workers) -> bool:
+def run_setting(setting, model_to_url, n_simulations, max_rounds, status_text, workers) -> bool:
   """Run one setting on one of the worker processes and return whether it succeeded."""
   seller, buyer, item_index = setting
   output_dir = output_dir_for(seller, buyer, item_index)
@@ -239,6 +239,7 @@ def run_setting(setting, model_to_url, n_simulations, max_rounds, workers) -> bo
     "--buyer-model", buyer,
     "--seller-base-url", model_to_url[seller],
     "--buyer-base-url", model_to_url[buyer],
+    "--status-text" if status_text else "--no-status-text",
   ]
 
   # Each setting's output goes to its own log file, since many run at once. The worker gets the
@@ -263,7 +264,7 @@ def run_all(todo, model_to_url, args, stop) -> int:
     if stop.is_set():
       return None
     try:
-      return run_setting(setting, model_to_url, args.n_simulations, args.max_rounds, workers)
+      return run_setting(setting, model_to_url, args.n_simulations, args.max_rounds, args.status_text, workers)
     except BrokenProcessPool:
       # A worker died outside Python, for example when the job ran out of memory, and the pool can run
       # nothing more. Ending the round lets the next one start a fresh pool.
@@ -315,6 +316,7 @@ if __name__ == "__main__":
   parser.add_argument("--split", default="test", help="Split of the item dataset to negotiate over")
   parser.add_argument("--n-simulations", type=int, default=3, help="Negotiations per setting")
   parser.add_argument("--max-rounds", type=int, default=10, help="Max rounds per negotiation")
+  parser.add_argument("--status-text", action=argparse.BooleanOptionalAction, default=True, help="Close each observation with a line that gives the turn number and says which offer is open")
   parser.add_argument("--n-parallel", type=int, default=16, help="Worker processes, each running one setting at a time")
   parser.add_argument("--shard", type=int, default=0, help="Which slice of the settings this call runs")
   parser.add_argument("--n-shards", type=int, default=1, help="How many slices the settings are split into")

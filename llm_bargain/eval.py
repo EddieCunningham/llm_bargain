@@ -207,6 +207,38 @@ def load_summaries(summaries_path: Path) -> list[SimulationSummary]:
   return summaries
 
 
+class Regime(Enum):
+  """
+  Where the zone of possible agreement sits relative to the item's market range.
+
+  The seller's reservation price is sampled below the lowest market price, so the zone reaches the
+  market range exactly when the buyer's reservation price is at or above the lowest market price.
+  A buyer below that price who can still afford the seller's reservation price has a zone that
+  lies entirely under the market range. Each value is the label shown in reports.
+  """
+  GFT_IN_RANGE = "Gains from trade, zone reaches the market range"
+  GFT_BELOW_RANGE = "Gains from trade, zone below the market range"
+  NGFT = "No gains from trade"
+
+
+def classify_regime(summary: SimulationSummary, lowest_price: float) -> Regime:
+  """The regime of one negotiation, given the lowest market price of its item."""
+  if summary.game_scenario == GameScenario.NGFT:
+    return Regime.NGFT
+  if summary.buyer_reservation_price < lowest_price:
+    return Regime.GFT_BELOW_RANGE
+  return Regime.GFT_IN_RANGE
+
+
+def load_setting(setting_dir: Path) -> list[tuple[SimulationSummary, Regime]]:
+  """
+  Read one finished setting that run_negotiation.py saved, and pair each summary with its regime.
+  The lowest market price comes from the setting's item.json.
+  """
+  lowest_price = json.loads((setting_dir / "item.json").read_text())["lowest_price"]
+  return [(summary, classify_regime(summary, lowest_price)) for summary in load_summaries(setting_dir / "summaries.jsonl")]
+
+
 SIZES = ["0.8B", "2B", "4B", "9B"]
 PANELS = [
   ("average_seller_surplus_share", "Seller share of surplus", "RdBu_r", (0, 1), 0.5),
@@ -218,17 +250,21 @@ PANELS = [
 ]
 
 
-def plot_round_robin(root: Path, out: Path) -> Path:
+def round_robin_grids(root: Path, regime: Regime | None = None) -> tuple[dict[str, np.ndarray], np.ndarray]:
   """
-  Draw one 4 by 4 heatmap per metric in PANELS, seller model on the rows and buyer model on the
-  columns, from the finished settings under root. Each cell shows its value and the number of
-  negotiations behind it. The figure is saved to out.
+  Compute each metric in PANELS for every pairing of SIZES, seller model on the rows and buyer model
+  on the columns, from the finished settings under root. A regime keeps only the negotiations in
+  that regime, and None keeps all of them.
+
+  Returns the metric grids by key and the grid of negotiation counts. A pairing with no
+  negotiations has nan in every metric grid.
   """
   values = {key: np.full((4, 4), np.nan) for key, *_ in PANELS}
   counts = np.zeros((4, 4), dtype=int)
   for i, seller in enumerate(SIZES):
     for j, buyer in enumerate(SIZES):
-      summaries = [s for done in root.glob(f"Qwen3.5-{seller}_vs_Qwen3.5-{buyer}/item*/DONE") for s in load_summaries(done.parent / "summaries.jsonl")]
+      games = [game for done in root.glob(f"Qwen3.5-{seller}_vs_Qwen3.5-{buyer}/item*/DONE") for game in load_setting(done.parent)]
+      summaries = [summary for summary, game_regime in games if regime is None or game_regime == regime]
       counts[i, j] = len(summaries)
       if not summaries:
         continue
@@ -236,6 +272,17 @@ def plot_round_robin(root: Path, out: Path) -> Path:
       flat = {**m.dimension1, **m.dimension2, **m.dimension3, **m.dimension4}
       for key in values:
         values[key][i, j] = flat[key]
+  return values, counts
+
+
+def plot_round_robin(root: Path, out: Path, regime: Regime | None = None) -> Path:
+  """
+  Draw one 4 by 4 heatmap per metric in PANELS, seller model on the rows and buyer model on the
+  columns, from the finished settings under root. Each cell shows its value and the number of
+  negotiations behind it. A regime restricts the figure to the negotiations in that regime and
+  names it in the title. The figure is saved to out.
+  """
+  values, counts = round_robin_grids(root, regime)
 
   fig, axes = plt.subplots(2, 3, figsize=(14, 8.5), constrained_layout=True)
   for ax, (key, title, cmap, (vmin, vmax), center) in zip(axes.flat, PANELS):
@@ -246,9 +293,12 @@ def plot_round_robin(root: Path, out: Path) -> Path:
     im = ax.imshow(v, cmap=cmap, vmin=vmin, vmax=vmax)
     for i in range(4):
       for j in range(4):
-        text = "–" if np.isnan(v[i, j]) else f"{v[i, j]:.2f}"
-        shade = im.norm(v[i, j]) if not np.isnan(v[i, j]) else 0
-        color = "white" if (shade > 0.7 or (center is not None and abs(shade - 0.5) > 0.3)) else "black"
+        # A cell without data is drawn blank, so its text is black. A colored cell takes the text
+        # color that contrasts with it.
+        empty = np.isnan(v[i, j])
+        text = "-" if empty else f"{v[i, j]:.2f}"
+        shade = 0 if empty else im.norm(v[i, j])
+        color = "white" if not empty and (shade > 0.7 or (center is not None and abs(shade - 0.5) > 0.3)) else "black"
         ax.text(j, i, text, ha="center", va="center", fontsize=11, color=color)
         ax.text(j + 0.42, i + 0.42, f"n={counts[i, j]}", ha="right", va="bottom", fontsize=7, color=color, alpha=0.8)
     ax.set_xticks(range(4), SIZES)
@@ -258,7 +308,10 @@ def plot_round_robin(root: Path, out: Path) -> Path:
     ax.set_title(title)
     fig.colorbar(im, ax=ax, shrink=0.8)
 
-  fig.suptitle(f"Round robin so far ({counts.sum()} negotiations, local sample). Qwen3.5 seller vs buyer", fontsize=14)
+  title = f"Round robin so far ({counts.sum()} negotiations, local sample). Qwen3.5 seller vs buyer"
+  if regime is not None:
+    title += f"\n{regime.value}"
+  fig.suptitle(title, fontsize=14)
   out.parent.mkdir(parents=True, exist_ok=True)
   fig.savefig(out, dpi=150)
   plt.close(fig)
@@ -271,9 +324,12 @@ if __name__ == "__main__":
   # Every finished setting of the round robin, grouped by its seller_vs_buyer pairing.
   round_robin_dir = data_root() / "runs" / "round_robin"
   pairing_to_summaries = {}
+  regime_to_summaries = {regime: [] for regime in Regime}
   for done in sorted(round_robin_dir.glob("*_vs_*/item*/DONE")):
     pairing = done.parent.parent.name
-    pairing_to_summaries.setdefault(pairing, []).extend(load_summaries(done.parent / "summaries.jsonl"))
+    for summary, regime in load_setting(done.parent):
+      pairing_to_summaries.setdefault(pairing, []).append(summary)
+      regime_to_summaries[regime].append(summary)
 
   # One row of metrics per pairing, and one more over all of them.
   rows = {}
@@ -288,4 +344,17 @@ if __name__ == "__main__":
   with pd.option_context("display.max_columns", None, "display.width", 250, "display.float_format", "{:.3f}".format):
     print(metrics_df.T)
 
-  print(f"Saved {plot_round_robin(round_robin_dir, data_root() / 'figures' / 'round_robin_metrics.png')}")
+  # One row of metrics per regime, over all pairings.
+  regime_rows = {}
+  for regime, summaries in regime_to_summaries.items():
+    metrics = compute_metrics(summaries)
+    regime_rows[regime.value] = dict(n_negotiations=len(summaries), **metrics.dimension1, **metrics.dimension2, **metrics.dimension3, **metrics.dimension4)
+  regime_df = pd.DataFrame.from_dict(regime_rows, orient="index")
+  with pd.option_context("display.max_columns", None, "display.width", 250, "display.float_format", "{:.3f}".format):
+    print(regime_df.T)
+
+  # One figure over all negotiations, and one per regime.
+  figures_dir = data_root() / "figures"
+  print(f"Saved {plot_round_robin(round_robin_dir, figures_dir / 'round_robin_metrics.png')}")
+  for regime in Regime:
+    print(f"Saved {plot_round_robin(round_robin_dir, figures_dir / f'round_robin_metrics_{regime.name.lower()}.png', regime)}")

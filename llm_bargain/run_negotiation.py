@@ -39,11 +39,16 @@ def make_model(model_name, base_url, api_key):
   )
 
 
+STATUS_LINE_NOTE = "Every message you receive ends with a line in square brackets that gives the turn number and says which offer is open. Rely on that line to know where the negotiation stands.\n"
+
+
 def main(argv: list[str] | None = None):
 
   parser = argparse.ArgumentParser(description="Play negotiations between a Qwen3.5 seller and buyer in parallel.")
   parser.add_argument("--num-simulations", type=int, default=16, help="Number of negotiations to run at once")
   parser.add_argument("--max_rounds", type=int, default=10, help="Max rounds to let the negotiation go on for")
+  # Change. The status line that closes each observation can be turned off.
+  parser.add_argument("--status-text", action=argparse.BooleanOptionalAction, default=True, help="Close each observation with a line that gives the turn number and says which offer is open")
   parser.add_argument("--item", type=int, default=10, help="Row of the combined AmazonHistoryPrice and CraigslistBargains dataset to negotiate over")
   parser.add_argument("--random_seed", type=int, default=42, help="Random seed")
   parser.add_argument("--output-dir", type=Path, default=None, help="Where to save the results. Defaults to runs/negotiations/<seller model>_vs_<buyer model>/item<item>_seed<seed> under the workspace")
@@ -73,7 +78,8 @@ def main(argv: list[str] | None = None):
       historical_low=item.lowest_price,
       historical_high=item.highest_price,
       reservation_price=reservation_price,
-      max_rounds=10,
+      max_rounds=args.max_rounds,
+      status_line_note=STATUS_LINE_NOTE if args.status_text else "",
     )
 
   # Numpy set random seed
@@ -106,7 +112,7 @@ def main(argv: list[str] | None = None):
       seed=int(agent_seed_rng.integers(2**31)),
     )
 
-    sim = NegotiationSimulator(buyer, seller, item, max_rounds=args.max_rounds)
+    sim = NegotiationSimulator(buyer, seller, item, max_rounds=args.max_rounds, use_status_text=args.status_text)
     simulators.append(sim)
 
   # Run the simulation

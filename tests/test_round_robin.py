@@ -101,6 +101,8 @@ def fake_run(monkeypatch, tmp_path):
     return [dict(zip(c[3::2], c[4::2])) for c in commands]
 
   run.tmp_path = tmp_path
+  # The commands as the script built them, for flags that take no value.
+  run.commands = commands
 
   run.fail_items = fail_items
   run.slurm = slurm
@@ -126,6 +128,16 @@ def test_every_pairing_plays_every_test_item_once_with_the_item_as_seed(fake_run
   # Each agent talks to the server of its own model.
   assert all(c["--seller-base-url"] == f"http://{c['--seller-model'].split('/')[-1]}:8000/v1" for c in calls)
   assert all(c["--buyer-base-url"] == f"http://{c['--buyer-model'].split('/')[-1]}:8000/v1" for c in calls)
+
+
+def test_the_status_line_setting_reaches_every_negotiation(fake_run):
+  # run_negotiation.py reads the setting from its own command line, so each command has to carry it.
+  assert len(fake_run()) == 8
+  assert all("--status-text" in c and "--no-status-text" not in c for c in fake_run.commands)
+  for path in fake_run.tmp_path.rglob("DONE"):
+    path.unlink()
+  assert len(fake_run("--no-status-text")) == 8
+  assert all("--no-status-text" in c and "--status-text" not in c for c in fake_run.commands)
 
 
 def test_shards_split_the_settings_without_overlap(fake_run):

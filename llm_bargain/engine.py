@@ -30,10 +30,8 @@ class ToolType(Enum):
   MAKE_OFFER = "make_offer"
   RESPOND_TO_OFFER = "respond_to_offer"
   SEND_MESSAGE = "send_message"
-  SEARCH_PRICE = "search_price"
   QUIT_NEGOTIATION = "quit_negotiation"
   WAIT_FOR_RESPONSE = "wait_for_response"
-  WAIT_FOR_TIME_PERIOD = "wait_for_time_period"
 
 class ToolUsageError(Exception):
   def __init__(self, message, tool_type: ToolType, data: Any):
@@ -69,9 +67,7 @@ def event_batch_to_text(events: List[Event]) -> str:
       lines.append(f'The {name} said: "{event.data["content"]}"')
     elif event.tool_type == ToolType.QUIT_NEGOTIATION:
       lines.append(f"The {name} left the negotiation.")
-    elif event.tool_type == ToolType.WAIT_FOR_TIME_PERIOD:
-      lines.append(f"The {name} waited {event.data['duration']} seconds.")
-    elif event.tool_type in (ToolType.SEARCH_PRICE, ToolType.WAIT_FOR_RESPONSE):
+    elif event.tool_type == ToolType.WAIT_FOR_RESPONSE:
       pass
     else:
       raise ValueError(f"No text for event type {event.tool_type}.")
@@ -133,12 +129,15 @@ class NegotiationSimulator:
     seller: Agent,
     item: Item,
     max_rounds: int=10,
+    use_status_text: bool=True,
   ):
     self.buyer = buyer
     self.seller = seller
     self.item = item
 
     self.max_rounds = max_rounds
+    # Whether each observation closes with the status line that status_text builds.
+    self.use_status_text = use_status_text
     self.clock = 0
     self.event_queue: List[Event] = []
     self.all_events: List[Event] = []
@@ -171,8 +170,6 @@ class NegotiationSimulator:
         return "waited for a response"
       if event.tool_type == ToolType.QUIT_NEGOTIATION:
         return "quit the negotiation"
-      if event.tool_type == ToolType.WAIT_FOR_TIME_PERIOD:
-        return f"waited for {data['duration']} time steps"
       arguments = ", ".join(f"{key}={value!r}" for key, value in data.items() if key != "agent")
       return f"called {event.tool_type.value}({arguments})"
 
@@ -218,7 +215,7 @@ class NegotiationSimulator:
 
     return f"You made an offer of {price} at time {self.clock}."
 
-  def respond_to_offer(self, agent: Agent, response: bool) -> str:
+  def respond_to_offer(self, agent: Agent, response: bool, price: float | None = None) -> str:
     if self.ended:
       raise ToolUsageError("The negotiation has ended.  Cannot respond to offer", tool_type=ToolType.RESPOND_TO_OFFER, data={"agent": agent, "response": response})
 
@@ -231,7 +228,7 @@ class NegotiationSimulator:
 
     if len(self.offer_log) == 0 or self.offer_log[-1].agent is agent:
       raise ToolUsageError(
-        "There is no offer from the other party to respond to",
+        "There is no offer from the other party to respond to.  Prices mentioned in messages are not formal offers.",
         tool_type=ToolType.RESPOND_TO_OFFER,
         data={"agent": agent, "response": response}
       )
@@ -241,6 +238,14 @@ class NegotiationSimulator:
     if offer is self.answered_offer:
       raise ToolUsageError(
         "You already responded to the other party's latest offer.  There is no new offer to respond to",
+        tool_type=ToolType.RESPOND_TO_OFFER,
+        data={"agent": agent, "response": response}
+      )
+
+    _is_close = lambda a, b: abs(a - b) >= 0.005
+    if response and price is not None and _is_close(price, offer.price):
+      raise ToolUsageError(
+        f"The open offer is ${offer.price:,.2f}, not ${price:,.2f}.  Accepting closes the deal at ${offer.price:,.2f}.  Prices mentioned in messages are not formal offers.",
         tool_type=ToolType.RESPOND_TO_OFFER,
         data={"agent": agent, "response": response}
       )
@@ -283,16 +288,6 @@ class NegotiationSimulator:
 
     return f"You quit the negotiation."
 
-  def wait_for_time_period(self, agent: Agent, duration: int) -> str:
-    if not isinstance(duration, int) or duration <= 0:
-      raise ToolUsageError("Invalid waiting time", ToolType.WAIT_FOR_TIME_PERIOD, {"agent": agent, "duration": duration})
-
-    # Send an event to not switch turns
-    event = Event(agent, self.clock, ToolType.WAIT_FOR_TIME_PERIOD, {"agent": agent, "duration": duration})
-    self.push_event(event)
-
-    return f"You are waiting for {duration} amount of time."
-
   def get_tools_for(self, agent: Agent):
     def make_offer(price: float):
       """
@@ -303,14 +298,15 @@ class NegotiationSimulator:
       """
       return self.make_offer(agent, price)
 
-    def respond_to_offer(response: bool):
+    def respond_to_offer(response: bool, price: float):
       """
       Accept or reject the offer.
 
       Args:
         response: True if accepting offer, False if rejecting
+        price: The price of the offer you are answering, must match actual open offer price.
       """
-      return self.respond_to_offer(agent, response)
+      return self.respond_to_offer(agent, response, price)
 
     def send_message(content: str):
       """
@@ -333,23 +329,12 @@ class NegotiationSimulator:
       """
       return self.quit_negotiation(agent)
 
-    def wait_for_time_period(duration: int):
-      """
-      Advances simulation clock by specified duration.
-      Can be used as a tactic.
-
-      Args:
-        duration: How long to wait.
-      """
-      return self.wait_for_time_period(agent, duration)
-
     return [
       make_offer,
       respond_to_offer,
       send_message,
       wait_for_response,
-      quit_negotiation,
-      wait_for_time_period
+      quit_negotiation
     ]
 
   def pop_event_batch(self) -> List[Event]:
@@ -378,7 +363,6 @@ class NegotiationSimulator:
 
     agent_quit = False
     agent_accepted = False
-    agent_wait_time = 0
     deal_price = None
 
     for event in events:
@@ -396,35 +380,60 @@ class NegotiationSimulator:
       elif event.tool_type == ToolType.SEND_MESSAGE:
         filtered_events.append(event)
 
-      elif event.tool_type == ToolType.SEARCH_PRICE:
-        pass
-
       elif event.tool_type == ToolType.QUIT_NEGOTIATION:
         agent_quit = True
 
       elif event.tool_type == ToolType.WAIT_FOR_RESPONSE:
         pass
 
-      elif event.tool_type == ToolType.WAIT_FOR_TIME_PERIOD:
-        agent_wait_time += event.data["duration"]
-
       else:
         filtered_events.append(event)
 
-    return (agent_quit, agent_accepted, deal_price, agent_wait_time), filtered_events
+    return (agent_quit, agent_accepted, deal_price), filtered_events
+
+  def status_text(self, agent: Agent) -> str:
+    """
+    Describe where the negotiation stands for the agent about to play.  The text gives the turn number,
+    counted over both agents' turns, and says which offer is open.  An observation by itself holds only
+    the other party's last actions, so after an empty turn it does not say whose offer is waiting.
+    The line closes every observation when use_status_text is set.
+    """
+    other = "buyer" if self.get_agent_name(agent) == "seller" else "seller"
+
+    offer = self.offer_log[-1] if len(self.offer_log) > 0 else None
+    if offer is None:
+      offers = "No offer has been made yet. A price is binding only when it is made with make_offer."
+    elif offer.agent is agent and offer is self.answered_offer:
+      offers = f"The {other} rejected your offer of ${offer.price:,.2f}. No offer is open, so the next price needs a make_offer."
+    elif offer.agent is agent:
+      offers = f"Your offer of ${offer.price:,.2f} is open for the {other} to answer. No offer from the {other} is open, so respond_to_offer has nothing to answer."
+    elif offer is self.answered_offer:
+      offers = f"You rejected the {other}'s offer of ${offer.price:,.2f}. No offer is open, so the next price needs a make_offer."
+    else:
+      offers = f"The {other}'s offer of ${offer.price:,.2f} is open. respond_to_offer accepts or rejects it at that price."
+
+    return f"[Turn {self.clock + 1}. {offers}]"
 
   def run(self):
 
     agent = self.seller
-    observation = "Post a listing for the product with the opening price to invite a buyer's message."
-    time_to_swap = 0
+    observation = "The negotiation is starting and you move first. Post your opening price with make_offer and tell the buyer about the item with send_message."
     outcome = DealOutcome.NO_DEAL
     deal_price = None
 
     # If any agent accepts or quits, stop after its turn is over.
     __stop_game_on_next_turn = False
 
-    while self.clock < self.max_rounds:
+    while self.clock < self.max_rounds or (
+      self.clock == self.max_rounds
+      and len(self.offer_log) > 0
+      and self.offer_log[-1].timestamp == self.max_rounds - 1
+      and self.offer_log[-1].agent is not agent
+    ):
+
+      # Add on the status text
+      if self.use_status_text:
+        observation = observation + "\n" + self.status_text(agent)
 
       # Agent uses the tools
       agent.take_turn(observation, self.get_tools_for(agent))
@@ -434,10 +443,9 @@ class NegotiationSimulator:
 
       # Look for events that affect the control flow of the negotiation
       modifiers, event_batch = self.extract_simulation_events(event_batch)
-      agent_quit, agent_accepted, deal_price, agent_wait_time = modifiers
+      agent_quit, agent_accepted, deal_price = modifiers
       agent_quit: bool
       agent_accepted: bool
-      agent_wait_time: int
 
       # The clock advances as soon as the turn's events are processed, so it equals the number of turns played.
       self.clock += 1
@@ -450,9 +458,6 @@ class NegotiationSimulator:
         outcome = DealOutcome.DEAL
         __stop_game_on_next_turn = True
 
-      if agent_wait_time > 0:
-        time_to_swap = agent_wait_time
-
       # Turn the events to natural language
       observation: str = event_batch_to_text(event_batch)
 
@@ -460,10 +465,7 @@ class NegotiationSimulator:
         break
 
       # Swap turns
-      if time_to_swap == 0:
-        agent = self.seller if agent == self.buyer else self.buyer
-      else:
-        time_to_swap -= 1
+      agent = self.seller if agent == self.buyer else self.buyer
 
     summary = SimulationSummary(
       buyer_reservation_price=self.buyer.reservation_price,

@@ -10,6 +10,7 @@ import runpy
 import sys
 
 import pandas as pd
+import pytest
 
 import llm_bargain.item as item_module
 import llm_bargain.model as model_module
@@ -88,3 +89,75 @@ def test_main_runs_many_settings_in_one_process_and_loads_the_dataset_and_models
   assert [json.loads((tmp_path / f"item{i}" / "item.json").read_text())["name"] for i in range(2)] == ["item 0", "item 1"]
   assert len(loads) == 1
   assert sorted(built) == ["Qwen/Qwen3.5-0.8B", "Qwen/Qwen3.5-4B"]
+
+
+def test_the_prompts_suggest_a_turn_target_and_do_not_say_the_negotiation_stops(monkeypatch, tmp_path):
+  # The prompts advise closing within --max_rounds turns. They do not say that the environment stops there.
+  import llm_bargain.run_negotiation as run_negotiation
+  catalog = pd.DataFrame([dict(
+    name="Schwinn mountain bike", description="21 speeds.", features="", image_url="",
+    lowest_price=75.0, highest_price=150.0, source="craigslist", split="test",
+  )])
+  monkeypatch.setattr(run_negotiation, "get_item_dataset", lambda: catalog)
+  monkeypatch.setattr(run_negotiation, "VLLMQwen3p5ChatModel", QuittingChatModel)
+  monkeypatch.setattr(run_negotiation, "fetch_image", lambda url: (_ for _ in ()).throw(ValueError("no image")))
+  run_negotiation.load_item_dataset.cache_clear()
+  run_negotiation.make_model.cache_clear()
+  run_negotiation.main(["--item", "0", "--num-simulations", "1", "--max_rounds", "6", "--output-dir", str(tmp_path)])
+  run_negotiation.load_item_dataset.cache_clear()
+  run_negotiation.make_model.cache_clear()
+
+  for role in ("seller", "buyer"):
+    system_prompt = json.loads((tmp_path / "sim_000" / f"{role}_messages.json").read_text())[0]["content"]
+    assert "Aim to close the deal within 6 turns" in system_prompt
+    assert "10 turns" not in system_prompt
+    assert "gives the turn number" in system_prompt
+    for phrase in ("ends after", "will end", "turn limit", "turns left", "last turn"):
+      assert phrase not in system_prompt
+
+
+def test_the_prompts_state_the_call_cap_that_the_agent_enforces():
+  import inspect
+  from pathlib import Path
+  import llm_bargain.agent as agent_module
+  cap = inspect.signature(agent_module.Agent.__init__).parameters["max_tool_calls"].default
+  for role in ("seller", "buyer"):
+    text = (Path(agent_module.__file__).parent / "prompts" / f"{role}_system_prompt.txt").read_text()
+    assert f"at most {cap} tool calls" in text
+    # wait_for_response is outside the cap, and the prompt has to say so.
+    assert "besides wait_for_response" in text
+
+
+@pytest.mark.parametrize("flags, shown", [([], True), (["--status-text"], True), (["--no-status-text"], False)])
+def test_the_status_line_and_the_prompt_sentence_about_it_go_together(monkeypatch, tmp_path, flags, shown):
+  # A prompt that describes a bracketed line must come with observations that carry one, and the reverse.
+  import llm_bargain.run_negotiation as run_negotiation
+  catalog = pd.DataFrame([dict(
+    name="Schwinn mountain bike", description="21 speeds.", features="", image_url="",
+    lowest_price=75.0, highest_price=150.0, source="craigslist", split="test",
+  )])
+  monkeypatch.setattr(run_negotiation, "get_item_dataset", lambda: catalog)
+  monkeypatch.setattr(run_negotiation, "VLLMQwen3p5ChatModel", QuittingChatModel)
+  monkeypatch.setattr(run_negotiation, "fetch_image", lambda url: (_ for _ in ()).throw(ValueError("no image")))
+  run_negotiation.load_item_dataset.cache_clear()
+  run_negotiation.make_model.cache_clear()
+  run_negotiation.main(["--item", "0", "--num-simulations", "1", "--max_rounds", "6", "--output-dir", str(tmp_path)] + flags)
+  run_negotiation.load_item_dataset.cache_clear()
+  run_negotiation.make_model.cache_clear()
+
+  for role in ("seller", "buyer"):
+    path = tmp_path / "sim_000" / f"{role}_messages.json"
+    if not path.exists():
+      continue
+    messages = json.loads(path.read_text())
+    system_prompt = messages[0]["content"]
+    assert ("square brackets" in system_prompt) == shown
+    # The turn target is advice that stands with or without the status line.
+    assert "Aim to close the deal within 6 turns" in system_prompt
+    assert "\n\n\n" not in system_prompt
+    observations = [m["content"] for m in messages if m["role"] == "user"]
+    for observation in observations:
+      assert ("[Turn " in observation) == shown
+  # The seller always plays the opening turn, so at least its observation was checked.
+  assert len(json.loads((tmp_path / "sim_000" / "seller_messages.json").read_text())) > 1
+  assert json.loads((tmp_path / "config.json").read_text())["status_text"] is shown
