@@ -195,6 +195,28 @@ def test_a_server_lost_partway_is_restarted_and_every_setting_finishes(fake_run)
 
 
 
+def test_sigterm_cancels_the_vllm_jobs_before_the_running_settings_finish(fake_run, monkeypatch):
+  # Slurm kills the controller shortly after SIGTERM, before the settings in flight can drain, so the
+  # handler itself must release the GPUs.
+  import signal
+  handlers = {}
+  monkeypatch.setattr(signal, "signal", lambda signum, handler: handlers.__setitem__(signum, handler))
+  cancelled_at_signal = []
+
+  fake_negotiation = subprocess.run
+  def negotiation_interrupted_by_sigterm(command, **kwargs):
+    result = fake_negotiation(command, **kwargs)
+    if command[0] not in ("sbatch", "squeue", "scancel") and not cancelled_at_signal:
+      with pytest.raises(SystemExit):
+        handlers[signal.SIGTERM](signal.SIGTERM, None)
+      cancelled_at_signal.append(sorted(fake_run.slurm["cancelled"]))
+    return result
+  monkeypatch.setattr(subprocess, "run", negotiation_interrupted_by_sigterm)
+
+  fake_run("--model", f"{MODELS[0]}=a16", "--model", f"{MODELS[1]}=a40", "--n-parallel", "1", "--limit", "2", servers=False)
+  assert cancelled_at_signal == [["1000", "1001"]]
+
+
 def test_a_dead_worker_ends_the_round_and_the_next_round_finishes_every_setting(fake_run):
   # The worker running the third setting dies outside Python, which breaks the whole pool.
   fake_run.slurm["break_pool_on_call"] = 3

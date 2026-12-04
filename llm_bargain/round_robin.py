@@ -330,8 +330,16 @@ if __name__ == "__main__":
   if not models:
     parser.error("Give at least one --model or --server.")
 
-  # Slurm ends a job with SIGTERM. Turning it into an exception lets the cleanup below cancel the vLLM jobs.
-  signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(f"Stopped by signal {signum}."))
+  # Slurm ends a job with SIGTERM and kills it soon after, before the settings in flight can finish, so
+  # the handler cancels the vLLM jobs itself and then exits.
+  model_to_job = {}
+
+  def stop_on_sigterm(signum, frame):
+    for job_id in model_to_job.values():
+      subprocess.run(["scancel", job_id])
+    sys.exit(f"Stopped by signal {signum}.")
+
+  signal.signal(signal.SIGTERM, stop_on_sigterm)
 
   # The servers this script starts share a fresh API key, so only these negotiations can use them.
   # run_negotiation.py and vllm serve both read it from VLLM_API_KEY.
@@ -357,7 +365,6 @@ if __name__ == "__main__":
 
   print(f"{len(models)} models, {len(item_indices)} items, {len(settings)} settings in this shard, {len(to_run())} to run")
 
-  model_to_job = {}
   try:
     for round_index in itertools.count(1):
       todo = to_run()
