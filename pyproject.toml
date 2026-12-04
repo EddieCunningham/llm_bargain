@@ -50,3 +50,8 @@ requires-dist = ["torch", "packaging", "ninja"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+# The type checker skips the run results and datasets, which hold far too many files to scan.
+# The list replaces basedpyright's default excludes, so it repeats them.
+[tool.basedpyright]
+exclude = ["runs", "data", "**/__pycache__", "**/.*"]
