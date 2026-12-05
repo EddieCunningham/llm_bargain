@@ -2,6 +2,8 @@
 /*
 !/.gitignore
 !/README.md
+!/research_log.md
+!/research_log_figures/
 !/pyproject.toml
 !/uv.lock
 !/llm_bargain/
