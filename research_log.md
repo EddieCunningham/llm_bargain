@@ -4,7 +4,7 @@ This file contains notes about the progression of this project, what problems I 
 
 ## Project overview
 The goal of this project is to train a small LLM to be competitive with larger LLMs at negotiating, with the ultimate goal of being able to deploy an LLM into the wild and have it sell or buy items from an online marketplace for the best prices.
-Towards this ultimate goal, this project is starting by re-implementing the paper "Training Language Models for Bilateral Trade with Private Information" (Bergemann et al. 2026).
+Towards this ultimate goal, this project is starting by re-implementing the paper "Training Language Models for Bilateral Trade with Private Information" ([Bergemann et al. 2026](https://arxiv.org/abs/2604.16472)).
 In this paper the authors evaluate, and improve, the capabilities of LLMs in the problem of bilateral bargaining under incomplete information.
 This problem setting has two LLMs act as a buyer and seller of an item and each agent is given a "reservation price", which is a hard maximum/minimum price that the buyer/seller should not close a deal beyond and should instead quit negotiation if the deal moves beyond the range.
 Otherwise the agents are told to obtain the best possible deal, relative to their reservation price, without bargaining so hard that no deal is made.
@@ -24,7 +24,7 @@ As everything is developed, I'll be writing about design choices, problems and o
 
 ## Harness and evaluation metrics
 The harness is a negotiation simulator where the agents take turns in a negotiation, and communicate with each other, and the simulator environment, via tool calls.
-My setup is slightly different from Bergemann et al. because the paper uses the models and tools that were available in the first half of 2025 (at the time GPT-4.1 and o3 were frontier models), which were more unstructured than what is available now at the end of 2026.
+My setup is slightly different from [Bergemann et al.](https://arxiv.org/abs/2604.16472) because the paper uses the models and tools that were available in the first half of 2025 (at the time GPT-4.1 and o3 were frontier models), which were more unstructured than what is available now at the end of 2026.
 I'm testing with the Qwen3.5 family, which have a chat template that naturally supports thinking and tool calling.
 Each model is wrapped in the `Agent` class which contains the agent type (buyer or seller), item, reservation price, LLM, and other kwargs and bookkeeping attributes.
 In their system prompt, each agent is told what its goal is, how to interface with the negotiation simulator via tool calls, how to bargain effectively and details about the item and their limits.
@@ -79,7 +79,7 @@ Below is a table containing the definitions used in evaluation:
 | | Temporal patience | Mean number of turns per game, where each agent's move is one turn. |
 
 ## Paper's results
-To validate the harness and evaluation, I ran the round robin to see if we could observe the same results that Bergemann et al. reported in the benchmark section of their paper.
+To validate the harness and evaluation, I ran the round robin to see if we could observe the same results that [Bergemann et al.](https://arxiv.org/abs/2604.16472) reported in the benchmark section of their paper.
 Overall, they found:
   1. Individual rationality - Does the agent make a deal beyond their reservation price?
       - Violation rates were low in GFT scenarios.
@@ -194,7 +194,7 @@ Overall these point to the models being weak instead of there being a harness bu
 These failure modes are convenient for the next SFT and RL stages because we should see these particular failure modes decrease with some training.
 
 ### Price sensitivity
-The last thing to check is if the models exhibit any price sensitivity like they did in (Bergemann et al. 2026).
+The last thing to check is if the models exhibit any price sensitivity like they did in ([Bergemann et al. 2026](https://arxiv.org/abs/2604.16472)).
 The figure below shows how surplus share, deal rate and violation rate changes over price quantiles for each model as buyer and seller.
 
 ![Metrics by item price quintile in GFT games](research_log_figures/price_tiers_gft.png)
