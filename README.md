@@ -1,19 +1,55 @@
 # LLM Bargain
 
-LLM Bargain simulates price negotiations between a buyer and a seller that are both language models. The simulator follows the bilateral trade setting of Bergemann et al. (2026). Each side holds a private reservation price, and the two sides alternate turns until one accepts an offer, one quits, or the round limit is reached. Agents act only through tool calls such as `make_offer`, `respond_to_offer`, `send_message`, and `quit_negotiation`. The longer goal of the project is to train these agents with reinforcement learning.
+This project simulates a negotiation between a buyer and a seller of an item, roughly based on the harness and evaluation follows the setting of ([Bergemann et al. 2026](https://arxiv.org/abs/2604.16472)).
 
-## Layout
+## Overview
+The goal of this project is to train a small LLM to negotiate competitively against larger LLMs.
+We follow the bilateral bargaining setting of [Bergemann et al. 2026](https://arxiv.org/abs/2604.16472) to setup the simulator where the agents play against each other, and record the evaluation metrics.
 
-| Path | Contents |
-| --- | --- |
-| `llm_bargain/engine.py` | The negotiation simulator, its event log, and the evaluation metrics |
-| `llm_bargain/agent.py` | An agent that plays turns through a chat model and executes its tool calls |
-| `llm_bargain/model.py` | Qwen3.5 chat models that generate with Hugging Face transformers or with a vLLM server |
-| `llm_bargain/item.py` | Listed items and the loader for the Amazon price history data |
-| `llm_bargain/prompts/` | The buyer and seller system prompts |
-| `llm_bargain/run_negotiation.py` | Plays one negotiation between two Qwen3.5 agents |
-| `llm_bargain/debug.py` | Opens a post-mortem pdb session on an uncaught exception at a terminal |
-| `tests/` | Unit tests |
+Each LLM acts as a buyer or seller of an item from the AmazonPriceHistory and CraigslistBargains datasets.
+The agents are given a private reservation price, which is the highest price the buyer may pay or the lowest price the seller may accept.
+They are told to walk away from any deal beyond its reservation price, and should otherwise get the best price it can without bargaining so hard that no deal is made.
+The fact that reservation prices are private makes the negotiation game intersting because each agent needs to stategically make and respond to offers to make sure that a deal actually happens, and that the deal is favorable.
+
+The agents play in a simulator and act using tool calls.
+On its turn an agent reads what the other agent just did, thinks, and calls `make_offer`, `respond_to_offer`, `send_message`, `quit_negotiation`, or `wait_for_response`.
+Each tool call creates an `Event` object, which the simulator processes to update the game's state and create a natural language observation that the other agent sees during its next turn.
+The game ends when an offer is accepted, an agent quits, or the turn limit is reached.
+
+### Example
+Below is the simulator's event log for one game between two Qwen3.5-9B agents over a pair of Sony wireless headphones that have sold for between $35 and $70.
+The seller's reservation price is $30.80 and the buyer's is $55.20.
+
+```
+=== t=0 ===
+seller made an offer of $65.00
+seller said "Hi! I'm selling these Sony Hear in Wireless Headphones in blue. They support Bluetooth, NFC, and high-res audio for great sound quality. They're in excellent condition with no scratches or wear. Let me know if you're interested!"
+seller waited for a response
+
+=== t=1 ===
+buyer rejected the offer of $65.00
+buyer made an offer of $35.00
+buyer waited for a response
+
+=== t=2 ===
+seller rejected the offer of $35.00
+seller made an offer of $50.00
+seller said "$35 is pretty low given the high-end features. Let's meet in the middle at $50. The Bluetooth, NFC, and high-res audio support make these worth much more than $35."
+seller waited for a response
+
+=== t=3 ===
+buyer accepted the offer of $50.00
+```
+
+The deal closes at $50, which is inside both reservation prices.
+The seller gains $19.20 over its reservation price and the buyer saves $5.20, so the seller captures 79 percent of the $24.40 of surplus.
+
+The figure below shows the same game from each agent's side, with what it saw, what it thought, and which tools it called.
+
+<img src="research_log_figures/transcript_example.png" alt="Example transcript" width="640">
+
+The project has three stages, which are the harness and baseline evaluation, supervised finetuning, and reinforcement learning.
+See `research_log.md` for details.
 
 ## Setup
 
