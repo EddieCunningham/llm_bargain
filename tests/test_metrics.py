@@ -88,3 +88,32 @@ def test_zero_width_zopa_does_not_divide_by_zero():
   metrics = compute_metrics([game])
   assert math.isnan(metrics.dimension2["average_buyer_surplus_share"])
   assert metrics.dimension1["buyer_violation_rate"] == 0.0
+
+
+def test_counts_give_the_number_of_instances_behind_each_metric():
+  # Three games and two deals. The sale at 850 is below the seller's 900, so only Table 10 has a
+  # surplus share. The first game has no buyer counter, and only Table 10 has a second offer.
+  no_counter = summary([1300.0], [], num_rounds=2)
+  below_reservation = summary([1000.0], [850.0], deal_price=850.0)
+  metrics = compute_metrics([no_counter, below_reservation, TABLE_10])
+  counts = metrics.counts
+
+  assert set(counts) == set(metrics.dimension1) | set(metrics.dimension2) | set(metrics.dimension3) | set(metrics.dimension4)
+  for key in ("deal_rate", "temporal_patience", "average_buyer_utility_all", "average_seller_utility_all", "average_seller_initial_agressiveness"):
+    assert counts[key] == 3
+  for key in ("buyer_violation_rate", "seller_violation_rate", "average_buyer_utility_deals", "average_seller_utility_deals", "average_buyer_gap_closure", "average_buyer_reservation_ratio"):
+    assert counts[key] == 2
+  for key in ("average_buyer_surplus_share", "average_seller_surplus_share", "average_seller_concession_rate", "average_buyer_concession_rate"):
+    assert counts[key] == 1
+
+
+def test_occurrences_count_the_events_behind_each_rate():
+  # Three games close two deals, and the sale at 850 is the one deal below the seller's 900.
+  no_counter = summary([1300.0], [], num_rounds=2)
+  below_reservation = summary([1000.0], [850.0], deal_price=850.0)
+  metrics = compute_metrics([no_counter, below_reservation, TABLE_10])
+  assert metrics.occurrences == {"deal_rate": 2, "seller_violation_rate": 1, "buyer_violation_rate": 0}
+  # Each rate is its occurrences over its count.
+  for key, occurred in metrics.occurrences.items():
+    rate = {**metrics.dimension1, **metrics.dimension3}[key]
+    assert rate == pytest.approx(occurred / metrics.counts[key])

@@ -6,6 +6,7 @@ the tests need no data, network, or GPU. Figures are drawn with the Agg backend.
 
 import dataclasses
 import json
+import re
 
 import matplotlib
 
@@ -89,14 +90,14 @@ def test_grids_keep_only_the_games_of_the_requested_regime(tmp_path):
   write_setting(tmp_path, "9B", "2B", item=0, lowest_price=100.0, summaries=[IN_RANGE, in_range_no_deal, BELOW_RANGE, NO_GAINS])
   cell = (3, 1)
 
-  pooled, pooled_counts = round_robin_grids(tmp_path)
+  pooled, _, pooled_counts, _ = round_robin_grids(tmp_path)
   assert pooled_counts[cell] == 4
   assert pooled_counts.sum() == 4
   assert pooled["deal_rate"][cell] == 0.5
 
   expected = {Regime.GFT_IN_RANGE: (2, 0.5), Regime.GFT_BELOW_RANGE: (1, 0.0), Regime.NGFT: (1, 1.0)}
   for regime, (count, deal_rate) in expected.items():
-    values, counts = round_robin_grids(tmp_path, regime)
+    values, _, counts, _ = round_robin_grids(tmp_path, regime)
     assert counts[cell] == count
     assert values["deal_rate"][cell] == deal_rate
 
@@ -110,23 +111,25 @@ def test_the_regime_counts_add_up_to_the_pooled_counts(tmp_path):
   write_setting(tmp_path, "0.8B", "4B", item=1, lowest_price=60.0, summaries=[BELOW_RANGE, NO_GAINS])
   write_setting(tmp_path, "2B", "2B", item=0, lowest_price=100.0, summaries=[NO_GAINS])
 
-  _, pooled_counts = round_robin_grids(tmp_path)
-  by_regime = sum(round_robin_grids(tmp_path, regime)[1] for regime in Regime)
+  _, _, pooled_counts, _ = round_robin_grids(tmp_path)
+  by_regime = sum(round_robin_grids(tmp_path, regime)[2] for regime in Regime)
   assert np.array_equal(by_regime, pooled_counts)
   assert pooled_counts.sum() == 5
 
 
 def test_a_pairing_with_no_games_in_the_regime_is_nan_with_a_zero_count(tmp_path):
   write_setting(tmp_path, "4B", "4B", item=0, lowest_price=100.0, summaries=[IN_RANGE])
-  values, counts = round_robin_grids(tmp_path, Regime.NGFT)
+  values, supports, counts, occurrences = round_robin_grids(tmp_path, Regime.NGFT)
   assert counts.sum() == 0
   assert all(np.isnan(grid).all() for grid in values.values())
+  assert all(grid.sum() == 0 for grid in supports.values())
+  assert all(grid.sum() == 0 for grid in occurrences.values())
 
 
 def test_an_unfinished_setting_is_left_out(tmp_path):
   write_setting(tmp_path, "4B", "4B", item=0, lowest_price=100.0, summaries=[IN_RANGE])
   write_setting(tmp_path, "4B", "4B", item=1, lowest_price=100.0, summaries=[IN_RANGE, NO_GAINS], done=False)
-  assert round_robin_grids(tmp_path)[1][2, 2] == 1
+  assert round_robin_grids(tmp_path)[2][2, 2] == 1
 
 
 def test_plot_labels_a_cell_without_data_in_black_on_every_panel(tmp_path, monkeypatch):
@@ -148,7 +151,7 @@ def test_plot_labels_a_cell_without_data_in_black_on_every_panel(tmp_path, monke
   assert len(dashes) == 6*15 + 1
   assert {color for _, color in dashes} == {"black"}
   # The count under an empty cell is black as well.
-  assert {color for _, text, color in drawn if text == "n=0"} == {"black"}
+  assert {color for _, text, color in drawn if text in ("0 games", "0 deals")} == {"black"}
 
 
 def test_plot_draws_a_regime_with_empty_pairings_and_names_it_in_the_title(tmp_path, monkeypatch):
@@ -159,5 +162,71 @@ def test_plot_draws_a_regime_with_empty_pairings_and_names_it_in_the_title(tmp_p
 
   out = plot_round_robin(tmp_path, tmp_path / "figures" / "ngft.png", Regime.NGFT)
   assert out.stat().st_size > 0
-  assert titles[0].endswith(Regime.NGFT.value)
+  assert titles[0].startswith(Regime.NGFT.value)
   assert "1 negotiations" in titles[0]
+
+
+def test_plot_of_every_negotiation_says_that_it_covers_all_game_scenarios(tmp_path, monkeypatch):
+  write_setting(tmp_path, "9B", "9B", item=0, lowest_price=100.0, summaries=[IN_RANGE, NO_GAINS])
+  titles = []
+  monkeypatch.setattr(matplotlib.figure.Figure, "suptitle", lambda self, title, **kwargs: titles.append(title))
+
+  plot_round_robin(tmp_path, tmp_path / "all.png")
+  assert titles[0].startswith("All game scenarios")
+  assert not any(regime.value in titles[0] for regime in Regime)
+  assert "2 negotiations" in titles[0]
+
+
+def test_supports_count_the_games_behind_each_metric_of_a_cell(tmp_path):
+  # Four games give two deals. Only the in-range deal at 120 lies between both reservation prices,
+  # so it is the only one with a surplus share.
+  in_range_no_deal = summary(b=150.0, s=80.0)
+  write_setting(tmp_path, "9B", "2B", item=0, lowest_price=100.0, summaries=[IN_RANGE, in_range_no_deal, BELOW_RANGE, NO_GAINS])
+  cell = (3, 1)
+
+  _, supports, counts, occurrences = round_robin_grids(tmp_path)
+  assert counts[cell] == 4
+  assert supports["deal_rate"][cell] == 4
+  assert supports["temporal_patience"][cell] == 4
+  assert supports["seller_violation_rate"][cell] == 2
+  assert supports["buyer_violation_rate"][cell] == 2
+  assert supports["average_seller_surplus_share"][cell] == 1
+
+  # Only the rate metrics have occurrences. Two of the four games are deals, and the NGFT deal at
+  # 75 is the one sale below the seller's 80.
+  assert set(occurrences) == {"deal_rate", "seller_violation_rate", "buyer_violation_rate"}
+  assert occurrences["deal_rate"][cell] == 2
+  assert occurrences["seller_violation_rate"][cell] == 1
+  assert occurrences["buyer_violation_rate"][cell] == 1
+
+  # The NGFT game is a deal, and it has no surplus share.
+  _, ngft_supports, ngft_counts, _ = round_robin_grids(tmp_path, Regime.NGFT)
+  assert ngft_counts[cell] == 1
+  assert ngft_supports["seller_violation_rate"][cell] == 1
+  assert ngft_supports["average_seller_surplus_share"][cell] == 0
+
+
+def test_plot_labels_each_cell_with_the_games_behind_that_panel(tmp_path, monkeypatch):
+  # Three games and one deal. A rate panel gives the occurrences out of the games or deals behind
+  # the rate, and a panel of averages gives the games or deals alone.
+  write_setting(tmp_path, "9B", "9B", item=0, lowest_price=100.0, summaries=[IN_RANGE, summary(b=150.0, s=80.0), BELOW_RANGE])
+  drawn = []
+  original_text = matplotlib.axes.Axes.text
+
+  def recording_text(self, x, y, text, **kwargs):
+    drawn.append((self, text))
+    return original_text(self, x, y, text, **kwargs)
+
+  monkeypatch.setattr(matplotlib.axes.Axes, "text", recording_text)
+  plot_round_robin(tmp_path, tmp_path / "all.png")
+
+  # A panel gets its title after its cells are drawn, so the title is read from the axes afterward.
+  drawn = [(ax.get_title(), text) for ax, text in drawn]
+  is_count = lambda text: text.split(" ")[-1] in ("game", "games", "deal", "deals") or re.fullmatch(r"[\d,]+ of [\d,]+", text)
+  labels = {panel: {text for p, text in drawn if p == panel and is_count(text)} for panel, _ in drawn}
+  assert labels["Deal rate"] == {"1 of 3", "0 games"}
+  assert labels["Rounds per negotiation"] == {"3 games", "0 games"}
+  assert labels["Seller opening / reservation"] == {"3 games", "0 games"}
+  assert labels["Seller sells below reservation\n(fraction of deals)"] == {"0 of 1", "0 deals"}
+  assert labels["Seller share of surplus"] == {"1 deal", "0 deals"}
+  assert not any(text.startswith("n=") for _, text in drawn)

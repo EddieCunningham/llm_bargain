@@ -25,6 +25,12 @@ class EvaluationMetrics:
   dimension2: dict[str,float]
   dimension3: dict[str,float]
   dimension4: dict[str,float]
+  # The number of instances each metric averages over, by metric key. These are games for the
+  # per-game averages, deals for the per-deal averages, and concession steps for the concession rates.
+  counts: dict[str,int]
+  # The number of instances in which the event of a rate metric occurred, by metric key. A rate
+  # is its occurrences divided by its count, and only the rate metrics have an entry.
+  occurrences: dict[str,int]
 
 # An average over zero items is undefined, so it is nan.
 def average(total: float, count: int) -> float:
@@ -194,7 +200,31 @@ def compute_metrics(
     "temporal_patience": temporal_patience
   }
 
-  return EvaluationMetrics(dim1, dim2, dim3, dim4)
+  counts = {
+    "buyer_violation_rate": total_deals,
+    "seller_violation_rate": total_deals,
+    "average_buyer_utility_all": total_games,
+    "average_seller_utility_all": total_games,
+    "average_buyer_utility_deals": total_deals,
+    "average_seller_utility_deals": total_deals,
+    "average_buyer_surplus_share": total_valid_gft_games,
+    "average_seller_surplus_share": total_valid_gft_games,
+    "deal_rate": total_games,
+    "average_seller_initial_agressiveness": number_games_with_seller_offer,
+    "average_buyer_gap_closure": number_games_with_buyer_counter,
+    "average_buyer_reservation_ratio": number_games_with_buyer_counter,
+    "average_seller_concession_rate": number_seller_concession_steps,
+    "average_buyer_concession_rate": number_buyer_concession_steps,
+    "temporal_patience": total_games,
+  }
+
+  occurrences = {
+    "buyer_violation_rate": number_buyer_violations,
+    "seller_violation_rate": number_seller_violations,
+    "deal_rate": total_deals,
+  }
+
+  return EvaluationMetrics(dim1, dim2, dim3, dim4, counts, occurrences)
 
 def load_summaries(summaries_path: Path) -> list[SimulationSummary]:
   """Read the summaries.jsonl that run_negotiation.py saves, one SimulationSummary per line."""
@@ -240,31 +270,82 @@ def load_setting(setting_dir: Path) -> list[tuple[SimulationSummary, Regime]]:
   return [(summary, classify_regime(summary, lowest_price)) for summary in load_summaries(setting_dir / "summaries.jsonl")]
 
 
+def reference_price(setting_dir: Path) -> float:
+  """The reference price of a setting's item, which is the midpoint of its market range."""
+  item = json.loads((setting_dir / "item.json").read_text())
+  return (item["lowest_price"] + item["highest_price"])/2
+
+
+def price_quintile_edges(root: Path) -> np.ndarray:
+  """
+  The six reference prices that bound the five price quintiles of the items under root. The first
+  and last are the cheapest and the most expensive item, and the four between them cut the items
+  into five equal groups. An item counts once however many pairings played it.
+  """
+  prices = {}
+  for done in root.glob("*_vs_*/item*/DONE"):
+    prices.setdefault(done.parent.name, reference_price(done.parent))
+  return np.quantile(np.array(list(prices.values())), np.linspace(0, 1, 6))
+
+
+def dollars(price: float) -> str:
+  """
+  A price in whole dollars for figure text. The dollar sign is escaped, since matplotlib typesets
+  the text between two bare dollar signs as math.
+  """
+  return f"\\${price:,.0f}"
+
+
+def price_quintile(price: float, edges: np.ndarray) -> int:
+  """
+  The quintile of a reference price, from 0 for the cheapest fifth of the items to 4 for the most
+  expensive fifth. A price on a cut point belongs to the lower quintile.
+  """
+  return int(np.searchsorted(edges[1:-1], price, side="left"))
+
+
 SIZES = ["0.8B", "2B", "4B", "9B"]
+# Each panel is a metric key, a title, a colormap, a color range, a center for diverging colormaps,
+# and the unit of the instances that the metric averages over.
 PANELS = [
-  ("average_seller_surplus_share", "Seller share of surplus", "RdBu_r", (0, 1), 0.5),
-  ("deal_rate", "Deal rate", "Greens", (0, 1), None),
-  ("average_seller_initial_agressiveness", "Seller opening / reservation", "Oranges", (1, 3), None),
-  ("seller_violation_rate", "Seller sells below reservation\n(fraction of deals)", "Reds", (0, 0.7), None),
-  ("buyer_violation_rate", "Buyer pays above reservation\n(fraction of deals)", "Reds", (0, 0.7), None),
-  ("temporal_patience", "Rounds per negotiation", "Purples", (1, 10), None),
+  ("average_seller_surplus_share", "Seller share of surplus", "RdBu_r", (0, 1), 0.5, "deals"),
+  ("deal_rate", "Deal rate", "Greens", (0, 1), None, "games"),
+  ("average_seller_initial_agressiveness", "Seller opening / reservation", "Oranges", (1, 3), None, "games"),
+  ("seller_violation_rate", "Seller sells below reservation\n(fraction of deals)", "Reds", (0, 0.7), None, "deals"),
+  ("buyer_violation_rate", "Buyer pays above reservation\n(fraction of deals)", "Reds", (0, 0.7), None, "deals"),
+  ("temporal_patience", "Rounds per negotiation", "Purples", (1, 10), None, "games"),
 ]
+# The metrics that are rates, each the number of occurrences of an event over a number of instances.
+RATE_METRICS = ("deal_rate", "seller_violation_rate", "buyer_violation_rate")
+# The scenario named in the title of a figure that covers every negotiation.
+ALL_SCENARIOS = "All game scenarios"
 
 
-def round_robin_grids(root: Path, regime: Regime | None = None) -> tuple[dict[str, np.ndarray], np.ndarray]:
+def round_robin_grids(root: Path, regime: Regime | None = None, quintile: int | None = None) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], np.ndarray, dict[str, np.ndarray]]:
   """
   Compute each metric in PANELS for every pairing of SIZES, seller model on the rows and buyer model
   on the columns, from the finished settings under root. A regime keeps only the negotiations in
-  that regime, and None keeps all of them.
+  that regime, and None keeps all of them. A quintile from 0 to 4 keeps only the negotiations over
+  items in that price quintile, and None keeps all of them.
 
-  Returns the metric grids by key and the grid of negotiation counts. A pairing with no
-  negotiations has nan in every metric grid.
+  Returns the metric grids by key, the support grids by key, the grid of negotiation counts, and
+  the occurrence grids by key. A support grid holds the number of instances that each cell of its
+  metric averages over, which is the number of deals for a per-deal metric and the number of games
+  for a per-game metric. An occurrence grid exists for each rate metric and holds the number of
+  those instances in which the event occurred, so a rate is its occurrences over its support.
+  A pairing with no negotiations has nan in every metric grid and zero in every other grid.
   """
   values = {key: np.full((4, 4), np.nan) for key, *_ in PANELS}
+  supports = {key: np.zeros((4, 4), dtype=int) for key, *_ in PANELS}
+  occurrences = {key: np.zeros((4, 4), dtype=int) for key, *_ in PANELS if key in RATE_METRICS}
   counts = np.zeros((4, 4), dtype=int)
+  edges = price_quintile_edges(root) if quintile is not None else None
   for i, seller in enumerate(SIZES):
     for j, buyer in enumerate(SIZES):
-      games = [game for done in root.glob(f"Qwen3.5-{seller}_vs_Qwen3.5-{buyer}/item*/DONE") for game in load_setting(done.parent)]
+      settings = [done.parent for done in root.glob(f"Qwen3.5-{seller}_vs_Qwen3.5-{buyer}/item*/DONE")]
+      if edges is not None:
+        settings = [setting for setting in settings if price_quintile(reference_price(setting), edges) == quintile]
+      games = [game for setting in settings for game in load_setting(setting)]
       summaries = [summary for summary, game_regime in games if regime is None or game_regime == regime]
       counts[i, j] = len(summaries)
       if not summaries:
@@ -273,20 +354,27 @@ def round_robin_grids(root: Path, regime: Regime | None = None) -> tuple[dict[st
       flat = {**m.dimension1, **m.dimension2, **m.dimension3, **m.dimension4}
       for key in values:
         values[key][i, j] = flat[key]
-  return values, counts
+        supports[key][i, j] = m.counts[key]
+      for key in occurrences:
+        occurrences[key][i, j] = m.occurrences[key]
+  return values, supports, counts, occurrences
 
 
-def plot_round_robin(root: Path, out: Path, regime: Regime | None = None) -> Path:
+def plot_round_robin(root: Path, out: Path, regime: Regime | None = None, quintile: int | None = None) -> Path:
   """
   Draw one 4 by 4 heatmap per metric in PANELS, seller model on the rows and buyer model on the
-  columns, from the finished settings under root. Each cell shows its value and the number of
-  negotiations behind it. A regime restricts the figure to the negotiations in that regime and
-  names it in the title. The figure is saved to out.
+  columns, from the finished settings under root. Each cell shows its value and, in its bottom
+  right corner, the instances behind it. A rate shows its occurrences out of its games or deals,
+  such as 221 of 481, and an average shows the number of games or deals it averages over. The
+  title opens with the game scenario that the figure covers. A regime restricts the figure to the
+  negotiations in that regime, and None covers every negotiation. A quintile restricts the figure
+  to the items in that price quintile, and the title then gives the quintile and its range of
+  reference prices. The figure is saved to out.
   """
-  values, counts = round_robin_grids(root, regime)
+  values, supports, counts, occurrences = round_robin_grids(root, regime, quintile)
 
   fig, axes = plt.subplots(2, 3, figsize=(14, 8.5), constrained_layout=True)
-  for ax, (key, title, cmap, (vmin, vmax), center) in zip(axes.flat, PANELS):
+  for ax, (key, title, cmap, (vmin, vmax), center, unit) in zip(axes.flat, PANELS):
     v = values[key]
     if center is not None:
       half = max(center - vmin, vmax - center)
@@ -301,7 +389,12 @@ def plot_round_robin(root: Path, out: Path, regime: Regime | None = None) -> Pat
         shade = 0 if empty else im.norm(v[i, j])
         color = "white" if not empty and (shade > 0.7 or (center is not None and abs(shade - 0.5) > 0.3)) else "black"
         ax.text(j, i, text, ha="center", va="center", fontsize=11, color=color)
-        ax.text(j + 0.42, i + 0.42, f"n={counts[i, j]}", ha="right", va="bottom", fontsize=7, color=color, alpha=0.8)
+        support = supports[key][i, j]
+        if key in occurrences and support > 0:
+          support_text = f"{occurrences[key][i, j]:,} of {support:,}"
+        else:
+          support_text = f"{support:,} {unit if support != 1 else unit[:-1]}"
+        ax.text(j + 0.42, i + 0.42, support_text, ha="right", va="bottom", fontsize=7, color=color, alpha=0.8)
     ax.set_xticks(range(4), SIZES)
     ax.set_yticks(range(4), SIZES)
     ax.set_xlabel("Buyer model")
@@ -309,10 +402,86 @@ def plot_round_robin(root: Path, out: Path, regime: Regime | None = None) -> Pat
     ax.set_title(title)
     fig.colorbar(im, ax=ax, shrink=0.8)
 
-  title = f"Round robin so far ({counts.sum()} negotiations, local sample). Qwen3.5 seller vs buyer"
-  if regime is not None:
-    title += f"\n{regime.value}"
+  scenario = regime.value if regime is not None else ALL_SCENARIOS
+  if quintile is not None:
+    edges = price_quintile_edges(root)
+    scenario += f", price quintile Q{quintile + 1} (reference price {dollars(edges[quintile])} to {dollars(edges[quintile + 1])})"
+  title = f"{scenario}\nQwen3.5 round robin, seller vs buyer, {counts.sum():,} negotiations"
   fig.suptitle(title, fontsize=14)
+  out.parent.mkdir(parents=True, exist_ok=True)
+  fig.savefig(out, dpi=150)
+  plt.close(fig)
+  return out
+
+
+# Each tier panel is a metric key for the buyer, the matching key for the seller, and a title.
+TIER_PANELS = [
+  ("average_buyer_surplus_share", "average_seller_surplus_share", "Share of surplus"),
+  ("deal_rate", "deal_rate", "Deal rate"),
+  ("buyer_violation_rate", "seller_violation_rate", "Own violation rate (fraction of deals)"),
+]
+# One color per model size, light to dark with size.
+TIER_COLORS = ["#84b9f3", "#338ced", "#1b64be", "#0e3d7e"]
+# The scenario named in the title of a tier figure, by the game scenario it keeps.
+TIER_SCENARIOS = {GameScenario.GFT: "Gains from trade", GameScenario.NGFT: "No gains from trade", None: ALL_SCENARIOS}
+
+
+def price_tier_metrics(root: Path, scenario: GameScenario | None = GameScenario.GFT) -> dict[str, dict[str, list[EvaluationMetrics | None]]]:
+  """
+  Compute the metrics of every model in each role for each price quintile, from the finished
+  settings under root. The result is indexed by role, then by model size, and holds one entry per
+  quintile from the cheapest to the most expensive. An entry pools the model's games in that role
+  against every opponent, and it is None when the model played no such game. A scenario keeps only
+  the negotiations of that game scenario, and None keeps all of them.
+  """
+  edges = price_quintile_edges(root)
+  games = {role: {size: [[] for _ in range(5)] for size in SIZES} for role in ("seller", "buyer")}
+  for done in root.glob("*_vs_*/item*/DONE"):
+    seller, buyer = [name.removeprefix("Qwen3.5-") for name in done.parent.parent.name.split("_vs_")]
+    if seller not in SIZES or buyer not in SIZES:
+      continue
+    quintile = price_quintile(reference_price(done.parent), edges)
+    summaries = [summary for summary, _ in load_setting(done.parent) if scenario is None or summary.game_scenario == scenario]
+    games["seller"][seller][quintile].extend(summaries)
+    games["buyer"][buyer][quintile].extend(summaries)
+  return {
+    role: {size: [compute_metrics(summaries) if summaries else None for summaries in by_quintile] for size, by_quintile in by_size.items()}
+    for role, by_size in games.items()
+  }
+
+
+def plot_price_tiers(root: Path, out: Path, scenario: GameScenario | None = GameScenario.GFT) -> Path:
+  """
+  Draw each metric in TIER_PANELS against the price quintile of the item, with one line per model.
+  The top row takes each model as the buyer and the bottom row takes it as the seller, pooled over
+  its opponents. The title opens with the game scenario that the figure covers. The figure is saved
+  to out.
+  """
+  tiers = price_tier_metrics(root, scenario)
+  edges = price_quintile_edges(root)
+  labels = [f"Q{q + 1}\n{dollars(edges[q])} to\n{dollars(edges[q + 1])}" for q in range(5)]
+
+  fig, axes = plt.subplots(2, 3, figsize=(14, 7.5), constrained_layout=True)
+  for row, role in enumerate(("buyer", "seller")):
+    for col, (buyer_key, seller_key, title) in enumerate(TIER_PANELS):
+      ax = axes[row, col]
+      key = buyer_key if role == "buyer" else seller_key
+      for size, color in zip(SIZES, TIER_COLORS):
+        flat = [{**m.dimension1, **m.dimension2, **m.dimension3, **m.dimension4} if m is not None else None for m in tiers[role][size]]
+        ys = [f[key] if f is not None else np.nan for f in flat]
+        ax.plot(range(5), ys, color=color, marker="o", lw=2, ms=6, label=size)
+      ax.set_xticks(range(5), labels, fontsize=8)
+      ax.set_ylim(0, 1)
+      ax.set_title(f"{title}, model as {role}", fontsize=11)
+      ax.grid(axis="y", color="#e6e6e6")
+      ax.set_axisbelow(True)
+      ax.spines[["top", "right"]].set_visible(False)
+  axes[0, 0].legend(title="Model", frameon=False, ncols=4, loc="upper left")
+  for ax in axes[1]:
+    ax.set_xlabel("Price quintile of the item (reference price)")
+
+  n_games = sum(m.counts["deal_rate"] for by_quintile in tiers["buyer"].values() for m in by_quintile if m is not None)
+  fig.suptitle(f"{TIER_SCENARIOS[scenario]}\nQwen3.5 round robin by item price quintile, {n_games:,} negotiations", fontsize=14)
   out.parent.mkdir(parents=True, exist_ok=True)
   fig.savefig(out, dpi=150)
   plt.close(fig)
@@ -359,3 +528,10 @@ if __name__ == "__main__":
   print(f"Saved {plot_round_robin(round_robin_dir, figures_dir / 'round_robin_metrics.png')}")
   for regime in Regime:
     print(f"Saved {plot_round_robin(round_robin_dir, figures_dir / f'round_robin_metrics_{regime.name.lower()}.png', regime)}")
+
+  # One figure per price quintile, and one figure of each model's metrics across the quintiles
+  # for each game scenario.
+  for quintile in range(5):
+    print(f"Saved {plot_round_robin(round_robin_dir, figures_dir / f'round_robin_metrics_q{quintile + 1}.png', quintile=quintile)}")
+  for scenario in GameScenario:
+    print(f"Saved {plot_price_tiers(round_robin_dir, figures_dir / f'price_tiers_{scenario.name.lower()}.png', scenario)}")
